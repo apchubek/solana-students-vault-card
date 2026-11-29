@@ -21,6 +21,12 @@ pub mod simple_vault {
         vault.total_tokens = 0;
         vault.total_shares = 0;
         vault.bump = ctx.bumps.vault_state;
+        vault.fee_bps = 0;
+        vault.fee_wallet = Pubkey::default();
+        vault.is_paused = false;
+        vault.min_deposit = 0;
+        vault.fees_collected_a = 0;
+        vault.fees_collected_b = 0;
 
         msg!("Vault initialized for mint: {}", vault.token_mint);
         Ok(())
@@ -46,14 +52,31 @@ pub mod simple_vault {
     pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
         require!(amount > 0, VaultError::ZeroAmount);
         require!(!ctx.accounts.vault_state.in_market, VaultError::InMarket);
+        require!(!ctx.accounts.vault_state.is_paused, VaultError::VaultPaused);
+        require!(amount >= ctx.accounts.vault_state.min_deposit, VaultError::DepositTooSmall);
+
+        let fee_amount = (amount as u128)
+            .checked_mul(ctx.accounts.vault_state.fee_bps as u128)
+            .and_then(|v| v.checked_div(10_000))
+            .and_then(|v| u64::try_from(v).ok())
+            .ok_or(VaultError::MathOverflow)?;
+        let net_amount = amount.checked_sub(fee_amount).ok_or(VaultError::MathOverflow)?;
+        require!(net_amount > 0, VaultError::DepositTooSmallAfterFee);
+
+        if fee_amount > 0 {
+            require!(ctx.accounts.vault_state.fee_wallet != Pubkey::default(), VaultError::FeeWalletNotSet);
+            let fee_acc = ctx.accounts.fee_wallet.as_ref().ok_or(VaultError::FeeWalletNotSet)?;
+            require_keys_eq!(fee_acc.key(), ctx.accounts.vault_state.fee_wallet, VaultError::FeeWalletMismatch);
+            require_keys_eq!(fee_acc.mint, ctx.accounts.vault_state.token_mint, VaultError::WrongFeeToken);
+        }
 
         let vault = &ctx.accounts.vault_state;
 
-        // Сколько shares получит пользователь
+        // Сколько shares получит пользователь от net-взноса после комиссии
         let shares = if vault.total_shares == 0 || vault.total_tokens == 0 {
-            amount // первый депозит: 1 share = 1 token
+            net_amount
         } else {
-            (amount as u128)
+            (net_amount as u128)
                 .checked_mul(vault.total_shares as u128)
                 .and_then(|v| v.checked_div(vault.total_tokens as u128))
                 .and_then(|v| u64::try_from(v).ok())
@@ -96,13 +119,30 @@ pub mod simple_vault {
             shares,
         )?;
 
+        if fee_amount > 0 {
+            let fee_acc = ctx.accounts.fee_wallet.as_ref().ok_or(VaultError::FeeWalletNotSet)?;
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.to_account_info(),
+                    Transfer {
+                        from: ctx.accounts.vault_token_account.to_account_info(),
+                        to: fee_acc.to_account_info(),
+                        authority: ctx.accounts.vault_state.to_account_info(),
+                    },
+                    signer,
+                ),
+                fee_amount,
+            )?;
+        }
+
         // 3. Обновляем vault и карточку пользователя
         let vault = &mut ctx.accounts.vault_state;
-        vault.total_tokens = vault.total_tokens.checked_add(amount).ok_or(VaultError::MathOverflow)?;
+        vault.total_tokens = vault.total_tokens.checked_add(net_amount).ok_or(VaultError::MathOverflow)?;
         vault.total_shares = vault.total_shares.checked_add(shares).ok_or(VaultError::MathOverflow)?;
+        vault.fees_collected_a = vault.fees_collected_a.checked_add(fee_amount).ok_or(VaultError::MathOverflow)?;
 
         let card = &mut ctx.accounts.user_card;
-        card.deposited = card.deposited.checked_add(amount).ok_or(VaultError::MathOverflow)?;
+        card.deposited = card.deposited.checked_add(net_amount).ok_or(VaultError::MathOverflow)?;
         card.shares = card.shares.checked_add(shares).ok_or(VaultError::MathOverflow)?;
 
         msg!(
@@ -116,69 +156,48 @@ pub mod simple_vault {
     ///
     /// Формула: tokens = shares * total_tokens / total_shares
     pub fn withdraw(ctx: Context<Withdraw>, shares_amount: u64) -> Result<()> {
-        require!(shares_amount > 0, VaultError::ZeroAmount);
-        require!(!ctx.accounts.vault_state.in_market, VaultError::InMarket);
+        execute_withdraw(ctx, shares_amount)
+    }
 
-        let vault = &ctx.accounts.vault_state;
-        require!(vault.total_shares > 0, VaultError::VaultEmpty);
+    /// Пользователь выводит все свои share-токены за один вызов.
+    pub fn withdraw_all(ctx: Context<Withdraw>) -> Result<()> {
+        let shares_amount = ctx.accounts.user_share_account.amount;
+        execute_withdraw(ctx, shares_amount)
+    }
 
-        // Сколько токенов положено за эти shares
-        let tokens_out = (shares_amount as u128)
-            .checked_mul(vault.total_tokens as u128)
-            .and_then(|v| v.checked_div(vault.total_shares as u128))
-            .and_then(|v| u64::try_from(v).ok())
-            .ok_or(VaultError::MathOverflow)?;
-        require!(tokens_out > 0, VaultError::WithdrawTooSmall);
+    /// Закрыть карточку пользователя, если у него не осталось shares, и вернуть ренту.
+    pub fn close_user_card(ctx: Context<CloseUserCard>) -> Result<()> {
+        require!(ctx.accounts.user_card.shares == 0, VaultError::SharesRemaining);
+        msg!("User card closed for: {}", ctx.accounts.user.key());
+        Ok(())
+    }
 
-        // 1. Сжигаем shares пользователя (подписывает сам пользователь)
-        token::burn(
-            CpiContext::new(
-                ctx.accounts.token_program.to_account_info(),
-                Burn {
-                    mint: ctx.accounts.share_mint.to_account_info(),
-                    from: ctx.accounts.user_share_account.to_account_info(),
-                    authority: ctx.accounts.user.to_account_info(),
-                },
-            ),
-            shares_amount,
-        )?;
-
-        // 2. Отправляем токены: vault → пользователь (подписывает vault PDA)
-        let token_mint_key = ctx.accounts.vault_state.token_mint;
-        let seeds = &[
-            b"vault".as_ref(),
-            token_mint_key.as_ref(),
-            &[ctx.accounts.vault_state.bump],
-        ];
-        let signer = &[&seeds[..]];
-
-        token::transfer(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                Transfer {
-                    from: ctx.accounts.vault_token_account.to_account_info(),
-                    to: ctx.accounts.user_token_account.to_account_info(),
-                    authority: ctx.accounts.vault_state.to_account_info(),
-                },
-                signer,
-            ),
-            tokens_out,
-        )?;
-
-        // 3. Обновляем vault и карточку пользователя
+    /// Админ настраивает паузу, минимальный депозит и комиссии
+    pub fn set_deposit_config(ctx: Context<SetVaultAdmin>, fee_bps: u16, min_deposit: u64, is_paused: bool) -> Result<()> {
+        require!(fee_bps <= 10_000, VaultError::InvalidFee);
         let vault = &mut ctx.accounts.vault_state;
-        vault.total_tokens = vault.total_tokens.checked_sub(tokens_out).ok_or(VaultError::MathOverflow)?;
-        vault.total_shares = vault.total_shares.checked_sub(shares_amount).ok_or(VaultError::MathOverflow)?;
+        vault.fee_bps = fee_bps;
+        vault.min_deposit = min_deposit;
+        vault.is_paused = is_paused;
+        Ok(())
+    }
 
-        // saturating: shares можно передать другому кошельку, тогда в карточке их может быть меньше
-        let card = &mut ctx.accounts.user_card;
-        card.deposited = card.deposited.saturating_sub(tokens_out);
-        card.shares = card.shares.saturating_sub(shares_amount);
+    /// Админ меняет кошелёк для получения комиссии
+    pub fn set_fee_wallet(ctx: Context<SetFeeWallet>, fee_wallet: Pubkey) -> Result<()> {
+        require_keys_neq!(fee_wallet, Pubkey::default(), VaultError::FeeWalletNotSet);
+        ctx.accounts.vault_state.fee_wallet = fee_wallet;
+        Ok(())
+    }
 
-        msg!(
-            "Withdraw: {} shares -> {} tokens (total_tokens={}, total_shares={})",
-            shares_amount, tokens_out, vault.total_tokens, vault.total_shares
-        );
+    /// Админ ставит паузу на депозит/вывод
+    pub fn set_paused(ctx: Context<SetVaultAdmin>, is_paused: bool) -> Result<()> {
+        ctx.accounts.vault_state.is_paused = is_paused;
+        Ok(())
+    }
+
+    /// Админ меняет минимальный депозит
+    pub fn set_min_deposit(ctx: Context<SetVaultAdmin>, min_deposit: u64) -> Result<()> {
+        ctx.accounts.vault_state.min_deposit = min_deposit;
         Ok(())
     }
 
@@ -222,6 +241,17 @@ pub mod simple_vault {
         )
     }
 
+    /// Неделя 13. Админ докладывает токены в уже открытую позицию.
+    pub fn increase_liquidity<'a, 'b, 'c: 'info, 'info>(
+        ctx: Context<'a, 'b, 'c, 'info, VaultPosition<'info>>,
+        liquidity: u128,
+        amount_0_max: u64,
+        amount_1_max: u64,
+        base_0: bool,
+    ) -> Result<()> {
+        raydium::increase_liquidity(ctx, liquidity, amount_0_max, amount_1_max, base_0)
+    }
+
     /// Неделя 13. Админ забирает накопленные комиссии позиции в vault.
     pub fn collect_fees<'a, 'b, 'c: 'info, 'info>(
         ctx: Context<'a, 'b, 'c, 'info, VaultPosition<'info>>,
@@ -242,6 +272,74 @@ pub mod simple_vault {
     pub fn sync_vault(ctx: Context<SyncVault>) -> Result<()> {
         raydium::sync_vault(ctx)
     }
+}
+
+fn execute_withdraw(ctx: Context<Withdraw>, shares_amount: u64) -> Result<()> {
+    require!(shares_amount > 0, VaultError::ZeroAmount);
+    require!(!ctx.accounts.vault_state.in_market, VaultError::InMarket);
+    require!(!ctx.accounts.vault_state.is_paused, VaultError::VaultPaused);
+
+    let vault = &ctx.accounts.vault_state;
+    require!(vault.total_shares > 0, VaultError::VaultEmpty);
+
+    // Сколько токенов положено за эти shares
+    let tokens_out = (shares_amount as u128)
+        .checked_mul(vault.total_tokens as u128)
+        .and_then(|v| v.checked_div(vault.total_shares as u128))
+        .and_then(|v| u64::try_from(v).ok())
+        .ok_or(VaultError::MathOverflow)?;
+    require!(tokens_out > 0, VaultError::WithdrawTooSmall);
+
+    // 1. Сжигаем shares пользователя (подписывает сам пользователь)
+    token::burn(
+        CpiContext::new(
+            ctx.accounts.token_program.to_account_info(),
+            Burn {
+                mint: ctx.accounts.share_mint.to_account_info(),
+                from: ctx.accounts.user_share_account.to_account_info(),
+                authority: ctx.accounts.user.to_account_info(),
+            },
+        ),
+        shares_amount,
+    )?;
+
+    // 2. Отправляем токены: vault → пользователь (подписывает vault PDA)
+    let token_mint_key = ctx.accounts.vault_state.token_mint;
+    let seeds = &[
+        b"vault".as_ref(),
+        token_mint_key.as_ref(),
+        &[ctx.accounts.vault_state.bump],
+    ];
+    let signer = &[&seeds[..]];
+
+    token::transfer(
+        CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            Transfer {
+                from: ctx.accounts.vault_token_account.to_account_info(),
+                to: ctx.accounts.user_token_account.to_account_info(),
+                authority: ctx.accounts.vault_state.to_account_info(),
+            },
+            signer,
+        ),
+        tokens_out,
+    )?;
+
+    // 3. Обновляем vault и карточку пользователя
+    let vault = &mut ctx.accounts.vault_state;
+    vault.total_tokens = vault.total_tokens.checked_sub(tokens_out).ok_or(VaultError::MathOverflow)?;
+    vault.total_shares = vault.total_shares.checked_sub(shares_amount).ok_or(VaultError::MathOverflow)?;
+
+    // saturating: shares можно передать другому кошельку, тогда в карточке их может быть меньше
+    let card = &mut ctx.accounts.user_card;
+    card.deposited = card.deposited.saturating_sub(tokens_out);
+    card.shares = card.shares.saturating_sub(shares_amount);
+
+    msg!(
+        "Withdraw: {} shares -> {} tokens (total_tokens={}, total_shares={})",
+        shares_amount, tokens_out, vault.total_tokens, vault.total_shares
+    );
+    Ok(())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -369,10 +467,59 @@ pub struct Deposit<'info> {
     )]
     pub user_share_account: Account<'info, TokenAccount>,
 
+    /// Опциональный токен-аккаунт для получения комиссии (нужен, если fee_bps > 0)
+    #[account(mut)]
+    pub fee_wallet: Option<Account<'info, TokenAccount>>,
+
     #[account(mut)]
     pub user: Signer<'info>,
 
     pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct SetVaultAdmin<'info> {
+    #[account(
+        mut,
+        has_one = admin @ VaultError::Unauthorized,
+        seeds = [b"vault", vault_state.token_mint.as_ref()],
+        bump = vault_state.bump,
+    )]
+    pub vault_state: Account<'info, VaultState>,
+    pub admin: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct SetFeeWallet<'info> {
+    #[account(
+        mut,
+        has_one = admin @ VaultError::Unauthorized,
+        seeds = [b"vault", vault_state.token_mint.as_ref()],
+        bump = vault_state.bump,
+    )]
+    pub vault_state: Account<'info, VaultState>,
+    pub admin: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct CloseUserCard<'info> {
+    #[account(
+        seeds = [b"vault", vault_state.token_mint.as_ref()],
+        bump = vault_state.bump,
+    )]
+    pub vault_state: Account<'info, VaultState>,
+
+    #[account(
+        mut,
+        close = user,
+        seeds = [b"user_card", vault_state.key().as_ref(), user.key().as_ref()],
+        bump = user_card.bump,
+        constraint = user_card.owner == user.key() @ VaultError::Unauthorized,
+    )]
+    pub user_card: Account<'info, UserCard>,
+
+    #[account(mut)]
+    pub user: Signer<'info>,
 }
 
 #[derive(Accounts)]
@@ -451,10 +598,16 @@ pub struct VaultState {
     pub vault_token_account_b: Pubkey, // 32 — PDA для TOKEN_B
     pub position_nft_mint: Pubkey,   // 32 — NFT открытой позиции (неделя 13), default = нет
     pub in_market: bool,             // 1  — деньги в TOKEN_B/позиции: deposit и withdraw на паузе
+    pub fee_bps: u16,                // 2  — комиссия в базисных пунктах (0.01%), default = 0
+    pub fee_wallet: Pubkey,          // 32 — кошелёк для получения комиссии, default = адрес админа
+    pub is_paused: bool,             // 1  — пауза на депозит/вывод, default = false
+    pub min_deposit: u64,           // 8  — минимальный депозит для участия в пуле, default = 0
+    pub fees_collected_a: u64,       // 8  — собрано комиссии в TOKEN_A (vault), default = 0
+    pub fees_collected_b: u64,       // 8  — собрано комиссии в TOKEN_B (пул Raydium), default = 0
 }
 
 impl VaultState {
-    pub const LEN: usize = 8 + 32 + 32 + 32 + 32 + 8 + 8 + 1 + 32 + 32 + 32 + 1;
+    pub const LEN: usize = 8 + 32 + 32 + 32 + 32 + 8 + 8 + 1 + 32 + 32 + 32 + 1 + 2 + 32 + 1 + 8 + 8 + 8;
 }
 
 /// Карточка пользователя в vault.
@@ -508,4 +661,22 @@ pub enum VaultError {
     PositionOpen,
     #[msg("Cannot sync: vault still holds TOKEN_B, swap it back to TOKEN_A first")]
     TokenBNotZero,
+    #[msg("Invalid fee basis points")]
+    InvalidFee,
+    #[msg("Fee wallet not set")]
+    FeeWalletNotSet,
+    #[msg("Vault is paused: deposits and withdrawals are temporarily disabled")]
+    VaultPaused,
+    #[msg("Deposit amount is less than the minimum required")]
+    DepositTooSmall,
+    #[msg("Deposit amount after fee deduction is too small")]
+    DepositTooSmallAfterFee,
+    #[msg("Fee wallet mismatch")]
+    FeeWalletMismatch,
+    #[msg("Wrong fee token")]
+    WrongFeeToken,
+    #[msg("Cannot close user card while shares remain")]
+    SharesRemaining,
+    #[msg("Swap amount exceeds 50% of vault TOKEN_A balance")]
+    SwapLimitExceeded,
 }

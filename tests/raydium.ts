@@ -267,6 +267,22 @@ describe("simple_vault + Raydium CLMM (недели 12–13)", () => {
       .preInstructions([cu])
       .signers(opts.signer ? [opts.signer] : []);
 
+  const increaseLiquidity = async (
+    v: VaultCtx,
+    p: PositionCtx,
+    liquidity: BN,
+    amount0Max: BN,
+    amount1Max: BN,
+    base0: boolean,
+    opts: { signer?: Keypair } = {}
+  ) =>
+    program.methods
+      .increaseLiquidity(liquidity, amount0Max, amount1Max, base0)
+      .accounts((await positionAccounts(v, p, opts)) as any)
+      .remainingAccounts([writable(exBitmap())])
+      .preInstructions([cu])
+      .signers(opts.signer ? [opts.signer] : []);
+
   const closePosition = async (v: VaultCtx, p: PositionCtx, opts: { signer?: Keypair } = {}) =>
     program.methods
       .closePosition(new BN(0), new BN(0))
@@ -458,6 +474,11 @@ describe("simple_vault + Raydium CLMM (недели 12–13)", () => {
     assert.isFalse((await fetchVault(vault.state)).inMarket);
   });
 
+  it("swap: больше 50% TOKEN_A за раз — ошибка SwapLimitExceeded", async () => {
+    const amountIn = new BN(600 * UNIT); // 600 > 50% от 1000
+    await expectError(async () => (await vaultSwap(vault, amountIn, new BN(0), true)).rpc(), "SwapLimitExceeded");
+  });
+
   it("swap: vault меняет 300 A → B через пул", async () => {
     const { res } = await quote(tokenA, new BN(300 * UNIT));
     await (await vaultSwap(vault, new BN(300 * UNIT), res.minAmountOut.amount.raw, true)).rpc();
@@ -537,6 +558,22 @@ describe("simple_vault + Raydium CLMM (недели 12–13)", () => {
     await expectError(async () => (await openPosition(vault, p, new BN(UNIT), new BN(UNIT), true)).rpc(), "PositionAlreadyOpen");
   });
 
+  it("increase_liquidity: докладывает токены в открытую позицию", async () => {
+    const liquidityBefore = await positionLiquidity(position.nft.publicKey);
+    const { poolInfo: info } = await poolInfo();
+    const aIsToken0 = info.mintA.address === tokenA.toBase58();
+    const aBefore = await balance(vault.accA);
+    const bBefore = await balance(vault.accB);
+    const max0 = aIsToken0 ? new BN(10 * UNIT) : new BN(bBefore.toString());
+    const max1 = aIsToken0 ? new BN(bBefore.toString()) : new BN(10 * UNIT);
+
+    await (await increaseLiquidity(vault, position, new BN(0), max0, max1, aIsToken0)).rpc();
+
+    const liquidityAfter = await positionLiquidity(position.nft.publicKey);
+    assert.isTrue(liquidityAfter.gt(liquidityBefore), "ликвидность позиции должна вырасти");
+    assert.isTrue((await balance(vault.accA)) < aBefore || (await balance(vault.accB)) < bBefore);
+  });
+
   it("collect_fees / close_position: не админ — ошибка", async () => {
     await expectError(async () => (await collectFees(vault, position, { signer: user })).rpc(), "Unauthorized");
     await expectError(async () => (await closePosition(vault, position, { signer: user })).rpc(), "Unauthorized");
@@ -571,7 +608,10 @@ describe("simple_vault + Raydium CLMM (недели 12–13)", () => {
 
     // Ликвидность позиции не тронута
     assert.equal((await positionLiquidity(position.nft.publicKey)).toString(), liquidityBefore.toString());
-    assert.equal((await fetchVault(vault.state)).positionNftMint.toBase58(), position.nft.publicKey.toBase58());
+    const state = await fetchVault(vault.state);
+    assert.equal(state.positionNftMint.toBase58(), position.nft.publicKey.toBase58());
+    assert.equal(state.feesCollectedA.toString(), gainA.toString());
+    assert.equal(state.feesCollectedB.toString(), gainB.toString());
   });
 
   it("close_position: ликвидность возвращается в vault, рента — админу", async () => {

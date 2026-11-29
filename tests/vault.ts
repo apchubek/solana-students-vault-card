@@ -280,4 +280,152 @@ describe("simple_vault", () => {
   it("withdraw: без карточки — ошибка", async () => {
     await mustFail(() => withdraw(userC, 1 * UNIT), "вывод без карточки должен быть отклонён");
   });
+
+  describe("Задания для практики: комиссия 1%, пауза, мин. депозит, 3 юзера, withdraw_all, close_user_card", () => {
+    let mint2: PublicKey;
+    let vault2: PublicKey;
+    let vaultToken2: PublicKey;
+    let shareMint2: PublicKey;
+    let feeWalletAcc: PublicKey;
+
+    const u1 = Keypair.generate();
+    const u2 = Keypair.generate();
+    const u3 = Keypair.generate();
+    const uToken: Record<string, PublicKey> = {};
+    const uShare: Record<string, PublicKey> = {};
+
+    const card2 = (user: PublicKey) =>
+      PublicKey.findProgramAddressSync(
+        [Buffer.from("user_card"), vault2.toBuffer(), user.toBuffer()],
+        program.programId
+      )[0];
+
+    before(async () => {
+      for (const u of [u1, u2, u3]) {
+        await fundFromAdmin(provider, admin, u.publicKey);
+      }
+      mint2 = await createMint(provider.connection, admin, admin.publicKey, null, 6);
+      [vault2] = PublicKey.findProgramAddressSync([Buffer.from("vault"), mint2.toBuffer()], program.programId);
+      [vaultToken2] = PublicKey.findProgramAddressSync([Buffer.from("vault_tokens"), mint2.toBuffer()], program.programId);
+      [shareMint2] = PublicKey.findProgramAddressSync([Buffer.from("share_mint"), mint2.toBuffer()], program.programId);
+
+      await program.methods
+        .initializeVault()
+        .accounts({
+          vaultState: vault2,
+          vaultTokenAccount: vaultToken2,
+          shareMint: shareMint2,
+          tokenMint: mint2,
+          admin: admin.publicKey,
+        } as any)
+        .rpc();
+
+      feeWalletAcc = await createAccount(provider.connection, admin, mint2, admin.publicKey);
+      await program.methods.setFeeWallet(feeWalletAcc).accounts({ vaultState: vault2, admin: admin.publicKey } as any).rpc();
+      await program.methods
+        .setDepositConfig(100, new anchor.BN(10 * UNIT), false)
+        .accounts({ vaultState: vault2, admin: admin.publicKey } as any)
+        .rpc();
+
+      for (const u of [u1, u2, u3]) {
+        const k = u.publicKey.toBase58();
+        uToken[k] = await createAccount(provider.connection, admin, mint2, u.publicKey);
+        uShare[k] = await createAccount(provider.connection, admin, shareMint2, u.publicKey);
+        await mintTo(provider.connection, admin, mint2, uToken[k], admin, 1000 * UNIT);
+        await program.methods
+          .createUserCard()
+          .accounts({ vaultState: vault2, userCard: card2(u.publicKey), user: u.publicKey } as any)
+          .signers([u])
+          .rpc();
+      }
+    });
+
+    const deposit2 = (u: Keypair, amount: number) =>
+      program.methods
+        .deposit(new anchor.BN(amount))
+        .accounts({
+          vaultState: vault2,
+          userCard: card2(u.publicKey),
+          vaultTokenAccount: vaultToken2,
+          shareMint: shareMint2,
+          userTokenAccount: uToken[u.publicKey.toBase58()],
+          userShareAccount: uShare[u.publicKey.toBase58()],
+          feeWallet: feeWalletAcc,
+          user: u.publicKey,
+        } as any)
+        .signers([u])
+        .rpc();
+
+    it("минимальный депозит: меньше 10 токенов — ошибка", async () => {
+      await mustFail(() => deposit2(u1, 5 * UNIT), "депозит ниже min_deposit должен быть отклонён");
+    });
+
+    it("пауза: не-админ не может ставить на паузу, на паузе депозит отклонён", async () => {
+      await mustFail(
+        () => program.methods.setPaused(true).accounts({ vaultState: vault2, admin: u1.publicKey } as any).signers([u1]).rpc(),
+        "не-админ не может ставить на паузу"
+      );
+      await program.methods.setPaused(true).accounts({ vaultState: vault2, admin: admin.publicKey } as any).rpc();
+      await mustFail(() => deposit2(u1, 100 * UNIT), "депозит на паузе должен быть отклонён");
+      await program.methods.setPaused(false).accounts({ vaultState: vault2, admin: admin.publicKey } as any).rpc();
+    });
+
+    it("3 пользователя вносят разные суммы с 1% комиссией, затем все выводят и закрывают карточки", async () => {
+      await deposit2(u1, 100 * UNIT); // net 99, fee 1
+      await deposit2(u2, 200 * UNIT); // net 198, fee 2
+      await deposit2(u3, 300 * UNIT); // net 297, fee 3
+
+      const feeBal = await getAccount(provider.connection, feeWalletAcc);
+      assert.equal(feeBal.amount, BigInt(6 * UNIT));
+
+      let vault = await program.account.vaultState.fetch(vault2);
+      assert.equal(vault.totalTokens.toNumber(), 594 * UNIT);
+      assert.equal(vault.totalShares.toNumber(), 594 * UNIT);
+      assert.equal(vault.feesCollectedA.toNumber(), 6 * UNIT);
+
+      // Попытка закрыть карточку с shares должна упасть
+      await mustFail(
+        () =>
+          program.methods
+            .closeUserCard()
+            .accounts({ vaultState: vault2, userCard: card2(u1.publicKey), user: u1.publicKey } as any)
+            .signers([u1])
+            .rpc(),
+        "нельзя закрыть карточку, пока есть shares"
+      );
+
+      // Все трое выводят всё через withdrawAll
+      for (const u of [u1, u2, u3]) {
+        const k = u.publicKey.toBase58();
+        await program.methods
+          .withdrawAll()
+          .accounts({
+            vaultState: vault2,
+            userCard: card2(u.publicKey),
+            vaultTokenAccount: vaultToken2,
+            shareMint: shareMint2,
+            userTokenAccount: uToken[k],
+            userShareAccount: uShare[k],
+            user: u.publicKey,
+          } as any)
+          .signers([u])
+          .rpc();
+
+        // После полного вывода закрываем карточку и возвращаем ренту
+        await program.methods
+          .closeUserCard()
+          .accounts({ vaultState: vault2, userCard: card2(u.publicKey), user: u.publicKey } as any)
+          .signers([u])
+          .rpc();
+        const closedCard = await provider.connection.getAccountInfo(card2(u.publicKey));
+        assert.isNull(closedCard, "карточка должна быть закрыта");
+      }
+
+      vault = await program.account.vaultState.fetch(vault2);
+      assert.equal(vault.totalTokens.toNumber(), 0);
+      assert.equal(vault.totalShares.toNumber(), 0);
+      const vaultTokenBal = await getAccount(provider.connection, vaultToken2);
+      assert.equal(vaultTokenBal.amount, BigInt(0));
+    });
+  });
 });

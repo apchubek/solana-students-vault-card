@@ -172,6 +172,10 @@ pub fn swap<'a, 'b, 'c: 'info, 'info>(
         amount_in
     };
     require!(amount_in > 0, VaultError::ZeroAmount);
+    if a_to_b {
+        let max_in = ctx.accounts.vault_token_account.amount / 2;
+        require!(amount_in <= max_in, VaultError::SwapLimitExceeded);
+    }
 
     let vault = &ctx.accounts.vault_state;
     let (input_mint, output_mint) = if a_to_b {
@@ -537,12 +541,75 @@ fn decrease_liquidity<'info>(
     cpi::decrease_liquidity_v2(cpi_ctx, liquidity, amount_0_min, amount_1_min)
 }
 
+/// Доложить токены в уже открытую позицию.
+pub fn increase_liquidity<'a, 'b, 'c: 'info, 'info>(
+    ctx: Context<'a, 'b, 'c, 'info, VaultPosition<'info>>,
+    liquidity: u128,
+    amount_0_max: u64,
+    amount_1_max: u64,
+    base_0: bool,
+) -> Result<()> {
+    require!(liquidity > 0 || amount_0_max > 0 || amount_1_max > 0, VaultError::ZeroAmount);
+
+    let vault = &ctx.accounts.vault_state;
+    let a_is_token_0 = {
+        let pool = ctx.accounts.pool_state.load()?;
+        check_pool(vault, &pool)?;
+        pool.token_mint_0 == vault.token_mint
+    };
+    let (account_0, account_1) = if a_is_token_0 {
+        (&ctx.accounts.vault_token_account, &ctx.accounts.vault_token_account_b)
+    } else {
+        (&ctx.accounts.vault_token_account_b, &ctx.accounts.vault_token_account)
+    };
+
+    let cpi_accounts = cpi::accounts::IncreaseLiquidityV2 {
+        nft_owner: ctx.accounts.vault_state.to_account_info(),
+        nft_account: ctx.accounts.position_nft_account.to_account_info(),
+        pool_state: ctx.accounts.pool_state.to_account_info(),
+        protocol_position: ctx.accounts.personal_position.to_account_info(),
+        personal_position: ctx.accounts.personal_position.to_account_info(),
+        tick_array_lower: ctx.accounts.tick_array_lower.to_account_info(),
+        tick_array_upper: ctx.accounts.tick_array_upper.to_account_info(),
+        token_account_0: account_0.to_account_info(),
+        token_account_1: account_1.to_account_info(),
+        token_vault_0: ctx.accounts.token_vault_0.to_account_info(),
+        token_vault_1: ctx.accounts.token_vault_1.to_account_info(),
+        token_program: ctx.accounts.token_program.to_account_info(),
+        token_program_2022: ctx.accounts.token_program_2022.to_account_info(),
+        vault_0_mint: ctx.accounts.vault_0_mint.to_account_info(),
+        vault_1_mint: ctx.accounts.vault_1_mint.to_account_info(),
+    };
+    vault_signer!(signer, ctx.accounts.vault_state);
+    let cpi_ctx = CpiContext::new_with_signer(ctx.accounts.clmm_program.to_account_info(), cpi_accounts, signer)
+        .with_remaining_accounts(ctx.remaining_accounts.to_vec());
+
+    let base_flag = if liquidity == 0 { Some(base_0) } else { None };
+    cpi::increase_liquidity_v2(cpi_ctx, liquidity, amount_0_max, amount_1_max, base_flag)?;
+
+    msg!("Liquidity increased: liquidity={}, max0={}, max1={}", liquidity, amount_0_max, amount_1_max);
+    Ok(())
+}
+
 /// Забрать комиссии позиции в vault, ликвидность остаётся в пуле.
 pub fn collect_fees<'a, 'b, 'c: 'info, 'info>(
     ctx: Context<'a, 'b, 'c, 'info, VaultPosition<'info>>,
 ) -> Result<()> {
+    let before_a = ctx.accounts.vault_token_account.amount;
+    let before_b = ctx.accounts.vault_token_account_b.amount;
+
     decrease_liquidity(&ctx.accounts, ctx.remaining_accounts, 0, 0, 0)?;
-    msg!("Fees collected");
+
+    ctx.accounts.vault_token_account.reload()?;
+    ctx.accounts.vault_token_account_b.reload()?;
+    let gained_a = ctx.accounts.vault_token_account.amount.saturating_sub(before_a);
+    let gained_b = ctx.accounts.vault_token_account_b.amount.saturating_sub(before_b);
+
+    let vault = &mut ctx.accounts.vault_state;
+    vault.fees_collected_a = vault.fees_collected_a.checked_add(gained_a).ok_or(VaultError::MathOverflow)?;
+    vault.fees_collected_b = vault.fees_collected_b.checked_add(gained_b).ok_or(VaultError::MathOverflow)?;
+
+    msg!("Fees collected: +{} TOKEN_A, +{} TOKEN_B", gained_a, gained_b);
     Ok(())
 }
 
