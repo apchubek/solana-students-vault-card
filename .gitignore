@@ -7,7 +7,8 @@ yarn-error.log
 
 # Anchor
 .anchor/
-app/
+app/dist/
+app/.env*.local
 # Скомпилированный бинарник (большой, генерируется через anchor build)
 target/deploy/*.so
 
@@ -22,3 +23,6 @@ devnet-wallet.json
 .DS_Store
 .vscode/
 .idea/
+
+# Week 11 Raydium pool output
+devnet-pool.json

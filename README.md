@@ -1,154 +1,209 @@
-# Simple Vault — практика Anchor
+# Simple Vault — Solana Anchor + Raydium CLMM + Web UI
 
-Учебный контракт на Anchor 0.31.1 (Solana). Сейчас он делает две вещи:
+![Anchor](https://img.shields.io/badge/Anchor-0.31.1-5b3fd6?style=flat-square)
+![Solana](https://img.shields.io/badge/Solana-Devnet-14F195?style=flat-square&logo=solana&logoColor=black)
+![Raydium](https://img.shields.io/badge/Raydium-CLMM_CPI-38BDF8?style=flat-square)
+![Frontend](https://img.shields.io/badge/Frontend-React_+_Vite-61DAFB?style=flat-square&logo=react&logoColor=black)
 
-1. **Vault создан** — админ создаёт vault для SPL-токена.
-2. **У каждого пользователя своя «карточка»** — пользователь создаёт личный аккаунт (PDA) внутри vault.
+Учебный и практический DeFi-контракт **SPL-Token Vault** на Solana (Anchor 0.31.1) с личными карточками пользователей, комиссиями, паузой, интеграцией с пулами концентрированной ликвидности **Raydium CLMM** через CPI и полноценным **Web-интерфейсом (React + Vite)**.
 
-Контракт будет дорабатываться (депозиты, вывод и т.д.), поэтому сейчас он намеренно минимальный.
+- **Program ID (Devnet):** `GTNevcsACWZWWH1PMYbKmtcZCS5NJfgqUGnjNunqwNfT`
+- **Актуальная ветка:** `main` и `students-vault-card` синхронизированы.
 
 ---
 
-## Что делает контракт
+## Содержание
+
+1. [Прогресс по неделям (8–14)](#прогресс-по-неделям-814)
+2. [Выполненные практические задания (1–9)](#выполненные-практические-задания-19)
+3. [Архитектура контракта и инструкции](#архитектура-контракта-и-инструкции)
+4. [Web-интерфейс (Неделя 14)](#web-интерфейс-неделя-14)
+5. [Структура проекта](#структура-проекта)
+6. [Быстрый старт и тестирование](#быстрый-старт-и-тестирование)
+7. [Справочник ошибок](#справочник-ошибок)
+
+---
+
+## Прогресс по неделям (8–14)
+
+| Неделя | Тема | Что реализовано | Основные файлы |
+|---|---|---|---|
+| **8** | Инициализация Vault и UserCard | `VaultState`, `vault_token_account`, `share_mint`, личная карточка `UserCard` PDA | [`programs/simple_vault/src/lib.rs`](programs/simple_vault/src/lib.rs) |
+| **9** | Депозит и выпуск shares | `deposit(amount)`, расчёт долей 1:1 и пропорционально TVL | [`programs/simple_vault/src/lib.rs`](programs/simple_vault/src/lib.rs) |
+| **10** | Вывод средств и CPI | `withdraw(shares)` с CPI `burn` и `transfer` (подпись vault PDA) | [`tests/vault.ts`](tests/vault.ts) |
+| **11** | Свой CLMM-пул на Raydium | Скрипт создания `TOKEN_A`/`TOKEN_B` и CLMM-пула на devnet | [`scripts/create-clmm-pool.ts`](scripts/create-clmm-pool.ts) |
+| **12** | Swap через Raydium CPI | `add_pair_token`, `swap` (`swap_v2` CPI), блокировка `InMarket`, лимит 50% | [`programs/simple_vault/src/raydium.rs`](programs/simple_vault/src/raydium.rs) |
+| **13** | Позиция в CLMM-пуле | `open_position`, `increase_liquidity`, `collect_fees`, `close_position`, `sync_vault` | [`tests/raydium.ts`](tests/raydium.ts) |
+| **14** | Web-интерфейс (MVP+) и скрипты | React/Vite сайт в `app/`, админ-панель, `setup-demo`, `faucet`, unit-тесты `vitest` | [`app/`](app), [`scripts/`](scripts) |
+
+---
+
+## Выполненные практические задания (1–9)
+
+Все 9 практических заданий из программы курса реализованы в смарт-контракте, покрыты интеграционными тестами и интегрированы в Web UI:
+
+| № | Задание | Контракт | Тесты | Web UI (`app/`) |
+|---|---|---|---|---|
+| **1** | Комиссия при депозите (`fee_bps` → `fee_wallet`) | `deposit`, `set_deposit_config`, `set_fee_wallet` в `lib.rs` | `tests/vault.ts` (1% комиссия на 3 юзерах) | `previewShares` с `feeBps`, показ в статистике и админке |
+| **2** | Минимальный депозит (`min_deposit`) | Проверка `amount >= min_deposit`, `set_min_deposit` | `tests/vault.ts` (`DepositTooSmall`) | Валидация в `ActionForm` и настройка в админке |
+| **3** | Пауза операций (`is_paused`) | Проверка `!is_paused` в `deposit` и `withdraw`, `set_paused` | `tests/vault.ts` (`VaultPaused`, `Unauthorized`) | Бейдж «На паузе», блокировка форм, кнопка в админке |
+| **4** | Тест: 3 пользователя вносят разные суммы → всё выводят → vault пуст | `deposit`, `withdraw_all` | `tests/vault.ts` (проверка `totalTokens = 0`, `totalShares = 0`) | — |
+| **5** | Инструкция `withdraw_all` (вывод всех shares за 1 вызов) | `withdraw_all` + общий хелпер `execute_withdraw` | `tests/vault.ts` | Кнопка «Вывести всё (`withdraw_all`)» |
+| **6** | Закрытие `UserCard` при `shares == 0` с возвратом ренты | `close_user_card` (`close = user`, `SharesRemaining`) | `tests/vault.ts` | Кнопка «Закрыть карточку (вернуть SOL)» |
+| **7** | *(нед. 12)* Ограничение `swap`: не более 50% `TOKEN_A` за раз | Проверка `amount_in <= balance / 2` в `raydium.rs` | `tests/raydium.ts` (`SwapLimitExceeded`) | Перевод ошибки `SwapLimitExceeded` в `errors.ts` |
+| **8** | *(нед. 13)* Инструкция `increase_liquidity` в открытую позицию | `increase_liquidity` (`increase_liquidity_v2` CPI) | `tests/raydium.ts` (проверка роста ликвидности) | — |
+| **9** | *(нед. 13)* Учёт собранных комиссий в `VaultState` | Поля `fees_collected_a`, `fees_collected_b` в `collect_fees` и `deposit` | `tests/vault.ts`, `tests/raydium.ts` | Отображение «Собрано комиссий (A / B)» |
+
+---
+
+## Архитектура контракта и инструкции
+
+### Схема взаимодействия
 
 ```
-initialize_vault    создаёт VaultState PDA, vault token account и share mint
-create_user_card    создаёт UserCard PDA — личную карточку пользователя в vault
+  Браузер (app/) ── Phantom / Dev Wallet ──► Anchor Program (simple_vault)
+        ▲                                              │
+        │                                    ┌─────────┴──────────┐
+        │                                    ▼                    ▼
+        └── чтение PDA и балансов ◄── SPL Token Program    Raydium CLMM CPI
 ```
 
-### `initialize_vault`
+### Основные инструкции
 
-Вызывает админ (платит за аккаунты). Создаёт три аккаунта для выбранного `token_mint`:
+- **Пользовательские:**
+  - `initialize_vault` — создаёт `VaultState`, `vault_token_account` и `share_mint` (6 decimals).
+  - `create_user_card` — создаёт личный PDA `UserCard` (`["user_card", vault_state, user]`).
+  - `deposit(amount)` — проверка паузы, `in_market` и `min_deposit` → удержание комиссии `fee_bps` на `fee_wallet` → минт shares.
+  - `withdraw(shares_amount)` — сжигание shares → перевод `TOKEN_A` из vault пользователю.
+  - `withdraw_all` — вывод 100% shares пользователя одной инструкцией.
+  - `close_user_card` — закрытие `UserCard` при нулевых shares с возвратом SOL-ренты.
+- **Административные (управление депозитами):**
+  - `set_deposit_config(fee_bps, min_deposit, is_paused)` — настройка параметров vault.
+  - `set_fee_wallet(fee_wallet)` / `set_paused(is_paused)` / `set_min_deposit(min_deposit)`.
+- **Raydium CLMM (Недели 12–13, режим «в рынке» `in_market`):**
+  - `add_pair_token` — регистрирует `TOKEN_B` и создаёт `vault_token_account_b`.
+  - `swap(amount_in, min_amount_out, a_to_b)` — обмен через Raydium `swap_v2` (для `A → B` лимит ≤ 50% баланса; `u64::MAX` обменивает весь остаток).
+  - `open_position(...)` — открытие концентрированной позиции (NFT принадлежит vault PDA).
+  - `increase_liquidity(...)` — добавление ликвидности в открытую позицию.
+  - `collect_fees` — сбор торговых комиссий пула без снятия ликвидности + учёт в `fees_collected_a/b`.
+  - `close_position(amount_0_min, amount_1_min)` — вывод ликвидности, закрытие позиции и возврат ренты админу.
+  - `sync_vault` — проверка закрытой позиции и `TOKEN_B == 0`, пересчёт `total_tokens` по реальному балансу `TOKEN_A`, выход из режима `in_market`.
 
-| Аккаунт | Seeds | Что хранит |
+### PDAs (Seeds)
+
+| Аккаунт | Seeds | Назначение |
 |---|---|---|
-| `vault_state` | `["vault", token_mint]` | admin, token_mint, адреса token account и share mint, bump |
-| `vault_token_account` | `["vault_tokens", token_mint]` | токен-аккаунт, владелец — vault PDA |
-| `share_mint` | `["share_mint", token_mint]` | mint для shares (6 decimals), authority — vault PDA |
-
-### `create_user_card`
-
-Вызывает любой пользователь (платит за свою карточку). Создаёт `UserCard`:
-
-| Поле | Описание |
-|---|---|
-| `vault` | к какому vault относится карточка |
-| `owner` | владелец карточки |
-| `bump` | bump PDA |
-
-Seeds: `["user_card", vault_state, user]` — поэтому у одного пользователя в одном vault
-может быть **только одна** карточка. Повторный вызов завершится ошибкой.
+| `vault_state` | `["vault", token_mint]` | Состояние vault, настройки комиссий/паузы, Raydium-ссылки |
+| `vault_token_account` | `["vault_tokens", token_mint]` | Токен-аккаунт vault для `TOKEN_A` |
+| `vault_token_account_b` | `["vault_tokens_b", token_mint]` | Токен-аккаунт vault для `TOKEN_B` |
+| `share_mint` | `["share_mint", token_mint]` | Mint share-токенов (authority — vault PDA) |
+| `user_card` | `["user_card", vault_state, user]` | Личная карточка пользователя |
 
 ---
 
-## Требования
+## Web-интерфейс (Неделя 14)
 
-| Инструмент | Версия | Установка |
-|---|---|---|
-| Rust | stable | https://rustup.rs |
-| Solana CLI | 1.18+ | https://docs.solana.com/cli/install-solana-cli-tools |
-| Anchor CLI | 0.31.1 | `cargo install --git https://github.com/coral-xyz/anchor avm --locked && avm install 0.31.1 && avm use 0.31.1` |
-| Node.js | 18+ | https://nodejs.org |
-| Yarn | any | `npm i -g yarn` |
+Фронтенд в директории [`app/`](app) написан на **React + TypeScript + Vite** и работает напрямую с devnet:
 
-Rust-зависимости (`anchor-lang`, `anchor-spl` 0.31.1) подтянутся сами при `anchor build`.
-JS-зависимости (`@coral-xyz/anchor`, `@solana/web3.js`, `@solana/spl-token`, `mocha`, `chai`, `typescript`) — через `yarn install`.
-
----
-
-## Быстрый старт
-
-### 1. Установить зависимости
-
-```bash
-cd vault-simple
-yarn install
-```
-
-### 2. Сбилдить контракт
-
-```bash
-anchor build
-```
-
-Если билдишь **первый раз** (новый keypair):
-
-```bash
-anchor keys sync   # обновит declare_id! в lib.rs и Anchor.toml
-anchor build       # пересобрать с правильным ID
-```
-
-Артефакты в `target/deploy/`:
-- `simple_vault.so` — программа
-- `simple_vault-keypair.json` — keypair (не коммитить!)
-
-### 3. Настроить Solana CLI на devnet
-
-```bash
-solana config set --url devnet
-solana address     # твой публичный ключ — запомни его
-solana balance
-```
-
-### 4. Пополнить кошелёк
-
-Для деплоя нужно ~2 SOL.
-
-```bash
-solana airdrop 2   # может не сработать из-за rate limit
-```
-
-Если rate limit — используй faucet:
-- https://faucet.solana.com (вставь свой адрес)
-
-### 5. Задеплоить
-
-```bash
-anchor deploy --provider.cluster devnet
-```
-
-### 6. Запустить тесты
-
-```bash
-yarn test
-```
-
-Ожидаемый вывод:
-
-```
-✔ initialize_vault: vault создан
-✔ create_user_card: у каждого пользователя своя карточка
-✔ create_user_card: вторая карточка для того же пользователя — ошибка
-3 passing
-```
+- Подключение кошелька **Phantom** (или локального тестового кошелька в режиме `yarn app:dev`).
+- Полная телеметрия Vault: TVL, количество shares, цена 1 share, текущая комиссия (`fee_bps`), минимальный депозит, накопленные комиссии, статус (`Обычный` / `В рынке` / `На паузе`).
+- Управление карточкой (`create_user_card`, `close_user_card` с возвратом SOL-ренты).
+- Депозит и вывод с точным предпросмотром на `bigint` (учитывает `fee_bps` и `min_deposit`), кнопка быстрого полного вывода `withdraw_all`.
+- Встроенная **Панель администратора** (видна только кошельку-админу): изменение комиссии, минимального депозита и переключатель паузы.
+- 19 unit-тестов (`vitest`) для математики, парсинга сумм, PDA, чтения балансов и маппинга ошибок контракта.
 
 ---
 
 ## Структура проекта
 
 ```
-vault-simple/
-├── programs/simple_vault/src/lib.rs   # контракт
-├── tests/vault.ts                     # тесты
-├── Anchor.toml
-├── Cargo.toml
-└── package.json
+vault-dev/
+├── Anchor.toml                         # Конфиг Anchor (devnet, seeds = false)
+├── Cargo.toml                          # Rust workspace
+├── package.json                        # Скрипты сборки, тестов, деплоя, демо и UI
+├── tsconfig.json                       # TypeScript конфиг для тестов и скриптов
+├── programs/simple_vault/
+│   ├── Cargo.toml                      # Зависимости (anchor-spl memo, raydium-clmm-cpi)
+│   └── src/
+│       ├── lib.rs                      # Основной контракт (Vault, UserCard, задания 1–6)
+│       └── raydium.rs                  # Интеграция с Raydium CLMM через CPI (нед. 12–13, задания 7–9)
+├── scripts/
+│   ├── create-clmm-pool.ts             # Неделя 11: создание токенов и CLMM-пула Raydium
+│   ├── devnet.ts                       # Хелпер подключения к devnet и загрузки админа
+│   ├── setup-demo-vault.ts             # Неделя 14: инициализация демо-vault для фронтенда
+│   └── faucet.ts                       # Неделя 14: выдача тестовых SOL и TOKEN_A пользователю
+├── tests/
+│   ├── vault.ts                        # Тесты недель 8–10 + практические задания 1–6
+│   └── raydium.ts                      # Тесты недель 12–13 + практические задания 7–9
+└── app/                                # Неделя 14: Web-интерфейс (React + Vite + Vitest)
+    ├── package.json
+    ├── vite.config.ts
+    └── src/
+        ├── App.tsx                     # Главный экран (Vault, Мой счёт, Админ-панель)
+        ├── components/ActionForm.tsx   # Форма ввода с валидацией и предпросмотром
+        ├── idl/                        # Синхронизированные IDL и TypeScript-типы
+        └── lib/                        # vault.ts, math.ts, amount.ts, balance.ts, errors.ts, wallet.ts + тесты
 ```
 
 ---
 
-## Частые ошибки
+## Быстрый старт и тестирование
 
-| Ошибка | Причина | Решение |
-|---|---|---|
-| `Insufficient funds` при деплое | мало SOL | пополни кошелёк на devnet |
-| `AccountNotInitialized` в тестах | программа не задеплоена или другой ID | `anchor keys sync` → `anchor build` → `anchor deploy` |
-| `already in use` при `create_user_card` | у пользователя уже есть карточка | это ожидаемо, карточка одна на пользователя |
+### 1. Сборка и деплой контракта
+
+```bash
+yarn install
+anchor build
+yarn sync-idl
+anchor deploy --provider.cluster devnet
+```
+
+### 2. Интеграционные тесты контракта (Devnet)
+
+```bash
+# Базовые тесты + задания 1–6 (комиссия, пауза, мин. депозит, 3 юзера, withdraw_all, close_user_card)
+yarn test
+
+# Тесты Raydium CLMM (недели 12–13 + лимит 50%, increase_liquidity, учёт комиссий)
+npx ts-mocha -p ./tsconfig.json -t 600000 tests/raydium.ts
+```
+
+### 3. Свой пул Raydium (Неделя 11)
+
+```bash
+yarn create-pool
+```
+
+### 4. Запуск Web-интерфейса (Неделя 14)
+
+```bash
+# 1. Создать демо-vault на devnet и обновить app/src/vault-config.json
+yarn setup-demo
+
+# 2. Выдать тестовые SOL и TOKEN_A на адрес кошелька (например Phantom)
+yarn faucet <ВАШ_АДРЕС_КОШЕЛЬКА> 1000
+
+# 3. Установить зависимости UI, прогнать unit-тесты и запустить сайт
+yarn --cwd app install
+yarn app:test
+yarn app:dev
+```
+
+Сайт откроется на `http://localhost:5173`. Production-сборка проверяется командой `yarn app:build`.
 
 ---
 
-## Задания для практики
+## Справочник ошибок
 
-1. Добавить в `UserCard` поле `created_at` (`Clock::get()?.unix_timestamp`).
-2. Добавить инструкцию `close_user_card`, которая закрывает карточку и возвращает ренту владельцу.
-3. Запретить создание карточек, если vault поставлен админом на паузу (флаг `paused` в `VaultState`).
+| Код ошибки | Причина | Решение |
+|---|---|---|
+| `ZeroAmount` | Передана сумма `0` | Укажите сумму больше нуля |
+| `SharesTooSmall` / `WithdrawTooSmall` | Сумма слишком мала относительно TVL | Увеличьте сумму |
+| `VaultPaused` | Vault на паузе | Админ должен снять паузу (`set_paused(false)`) |
+| `DepositTooSmall` | Депозит меньше `min_deposit` | Внесите сумму `>= min_deposit` |
+| `FeeWalletNotSet` / `FeeWalletMismatch` | Не задан или неверен аккаунт комиссии | Проверьте `fee_wallet` в `VaultState` |
+| `SharesRemaining` | Попытка закрыть карточку с ненулевыми shares | Сначала вызовите `withdraw` или `withdraw_all` |
+| `InMarket` | Средства vault в `TOKEN_B` или в CLMM-позиции | Админ должен закрыть позицию и вызвать `sync_vault` |
+| `SwapLimitExceeded` | Попытка обменять `> 50%` `TOKEN_A` за один `swap` | Уменьшите сумму обмена до `≤ 50%` баланса |
+| `WrongPool` / `NoOpenPosition` | Передан чужой пул или позиция | Сверьте `pool_state` и `position_nft_mint` |
+| `PositionOpen` / `TokenBNotZero` | Нельзя синхронизировать vault при открытой позиции или остатке `TOKEN_B` | Закройте позицию и обменяйте весь `TOKEN_B` (`u64::MAX`) перед `sync_vault` |
