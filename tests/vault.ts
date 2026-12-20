@@ -427,5 +427,69 @@ describe("simple_vault", () => {
       const vaultTokenBal = await getAccount(provider.connection, vaultToken2);
       assert.equal(vaultTokenBal.amount, BigInt(0));
     });
+
+    it("distribute_yield: начисление доходности увеличивает стоимость shares (+25%)", async () => {
+      await program.methods
+        .setDepositConfig(0, new anchor.BN(0), false)
+        .accounts({ vaultState: vault2, admin: admin.publicKey } as any)
+        .rpc();
+
+      await program.methods
+        .createUserCard()
+        .accounts({ vaultState: vault2, userCard: card2(u1.publicKey), user: u1.publicKey } as any)
+        .signers([u1])
+        .rpc();
+
+      await deposit2(u1, 100 * UNIT);
+
+      const adminYieldAcc = feeWalletAcc;
+      await mintTo(provider.connection, admin, mint2, adminYieldAcc, admin, 25 * UNIT);
+
+      await mustFail(
+        () =>
+          program.methods
+            .distributeYield(new anchor.BN(25 * UNIT))
+            .accounts({
+              vaultState: vault2,
+              vaultTokenAccount: vaultToken2,
+              adminTokenAccount: uToken[u1.publicKey.toBase58()],
+              admin: u1.publicKey,
+            } as any)
+            .signers([u1])
+            .rpc(),
+        "не-админ не может начислять доходность"
+      );
+
+      await program.methods
+        .distributeYield(new anchor.BN(25 * UNIT))
+        .accounts({
+          vaultState: vault2,
+          vaultTokenAccount: vaultToken2,
+          adminTokenAccount: adminYieldAcc,
+          admin: admin.publicKey,
+        } as any)
+        .rpc();
+
+      const vaultAfterYield = await program.account.vaultState.fetch(vault2);
+      assert.equal(vaultAfterYield.totalTokens.toNumber(), 125 * UNIT);
+      assert.equal(vaultAfterYield.totalShares.toNumber(), 100 * UNIT);
+
+      const balBefore = (await getAccount(provider.connection, uToken[u1.publicKey.toBase58()])).amount;
+      await program.methods
+        .withdrawAll()
+        .accounts({
+          vaultState: vault2,
+          userCard: card2(u1.publicKey),
+          vaultTokenAccount: vaultToken2,
+          shareMint: shareMint2,
+          userTokenAccount: uToken[u1.publicKey.toBase58()],
+          userShareAccount: uShare[u1.publicKey.toBase58()],
+          user: u1.publicKey,
+        } as any)
+        .signers([u1])
+        .rpc();
+      const balAfter = (await getAccount(provider.connection, uToken[u1.publicKey.toBase58()])).amount;
+      assert.equal(balAfter - balBefore, BigInt(125 * UNIT));
+    });
   });
 });

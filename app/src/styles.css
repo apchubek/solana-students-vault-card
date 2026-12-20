@@ -290,3 +290,263 @@ footer {
   margin-top: 24px;
 }
 
+.chart-box {
+  width: 100%;
+  min-height: 280px;
+}
+
+.seg-tabs {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.seg {
+  border: 0;
+  border-radius: 0;
+  padding: 6px 12px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.seg.active {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.feed-wrap {
+  overflow-x: auto;
+}
+
+.feed-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.feed-table th,
+.feed-table td {
+  text-align: left;
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.feed-table th {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.pill-deposit,
+.pill-yield {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.pill-withdraw {
+  background: var(--err-bg);
+  color: var(--err);
+}
+
+.pill-collect_fees,
+.pill-sync_vault {
+  background: var(--note-bg);
+  color: var(--warn);
+}
+
+.share-bar {
+  margin-top: 6px;
+  height: 6px;
+  width: 100%;
+  background: var(--border);
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.share-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.clmm-bar-wrap {
+  margin-top: 8px;
+}
+
+.clmm-track {
+  position: relative;
+  height: 14px;
+  border-radius: 99px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.clmm-range {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 99px;
+}
+
+.clmm-range.active {
+  background: var(--ok);
+  opacity: 0.75;
+}
+
+.clmm-range.warn-bg {
+  background: var(--warn);
+  opacity: 0.75;
+}
+
+.clmm-range.idle {
+  background: var(--accent);
+  opacity: 0.35;
+}
+
+.clmm-marker {
+  position: absolute;
+  top: -3px;
+  width: 4px;
+  height: 18px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--text);
+}
+
+.clmm-marker.idle {
+  background: var(--accent);
+}
+
+.clmm-labels {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.nav-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.nav-tab {
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  font-weight: 500;
+  padding: 8px 14px;
+}
+
+.nav-tab.active {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.learn-stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.steps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 12px;
+}
+
+.step-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  background: var(--bg);
+}
+
+.step-num {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.sim-sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+  margin: 12px 0 16px;
+}
+
+.slider-field label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.slider-field input[type="range"] {
+  width: 100%;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.sim-split {
+  margin-top: 4px;
+}
+
+.sim-split-bar {
+  display: flex;
+  height: 12px;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.sim-alice {
+  background: var(--accent);
+  transition: width 0.15s ease;
+}
+
+.sim-bob {
+  background: var(--ok);
+  transition: width 0.15s ease;
+}
+
+button.small-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+

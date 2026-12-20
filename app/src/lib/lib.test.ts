@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatAmount, parseAmount } from "./amount";
 import { anchorErrorName, describeError } from "./errors";
-import { previewShares, previewWithdraw } from "./math";
+import { calcUserPosition, previewShares, previewWithdraw, simulateVaultScenario, tickToPrice } from "./math";
 
 describe("parseAmount / formatAmount", () => {
   it("парсит целые и дробные числа", () => {
@@ -85,6 +85,53 @@ describe("describeError", () => {
   it("0x1 токен-программы и 429 RPC", () => {
     expect(describeError({ message: "failed: custom program error: 0x1" })).toMatch(/токенов/);
     expect(describeError({ message: "429 Too Many Requests" })).toMatch(/лимит/);
+  });
+});
+
+describe("calcUserPosition & tickToPrice", () => {
+  it("считает прибыль (+25%) и долю в пуле", () => {
+    const res = calcUserPosition(100n, 100n, 250n, 200n);
+    expect(res.currentValue).toBe(125n);
+    expect(res.pnl).toBe(25n);
+    expect(res.pnlPct).toBeCloseTo(25, 4);
+    expect(res.poolSharePct).toBeCloseTo(50, 4);
+  });
+
+  it("считает просадку (-10%)", () => {
+    const res = calcUserPosition(100n, 100n, 90n, 100n);
+    expect(res.currentValue).toBe(90n);
+    expect(res.pnl).toBe(-10n);
+    expect(res.pnlPct).toBeCloseTo(-10, 4);
+  });
+
+  it("при нулевых shares PnL = 0", () => {
+    const res = calcUserPosition(0n, 100n, 1000n, 1000n);
+    expect(res.currentValue).toBe(0n);
+    expect(res.pnl).toBe(0n);
+    expect(res.poolSharePct).toBe(0);
+  });
+
+  it("tickToPrice переводит тик 0 в цену 1.0", () => {
+    expect(tickToPrice(0, 6, 6)).toBeCloseTo(1, 6);
+    expect(tickToPrice(2231, 6, 6)).toBeGreaterThan(1.2);
+    expect(tickToPrice(-2231, 6, 6)).toBeLessThan(0.85);
+  });
+
+  it("simulateVaultScenario корректно считает доли, комиссию и рост цены share", () => {
+    const sim = simulateVaultScenario({
+      aliceDeposit: 100,
+      bobDeposit: 200,
+      feePct: 1,
+      yieldPct: 20,
+    });
+    expect(sim.feeCollected).toBeCloseTo(3, 4);
+    expect(sim.tvlBeforeYield).toBeCloseTo(297, 4);
+    expect(sim.tvlAfterYield).toBeCloseTo(356.4, 4);
+    expect(sim.sharePriceAfter).toBeCloseTo(1.2, 4);
+    expect(sim.aliceSharePct).toBeCloseTo(33.33, 1);
+    expect(sim.bobSharePct).toBeCloseTo(66.67, 1);
+    expect(sim.aliceOut).toBeCloseTo(118.8, 2);
+    expect(sim.bobOut).toBeCloseTo(237.6, 2);
   });
 });
 

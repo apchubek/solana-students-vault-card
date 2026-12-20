@@ -29,6 +29,15 @@ pub mod simple_vault {
         vault.fees_collected_b = 0;
 
         msg!("Vault initialized for mint: {}", vault.token_mint);
+        emit!(VaultSnapshotEvent {
+            vault: vault.key(),
+            action: "initialize".to_string(),
+            user: ctx.accounts.admin.key(),
+            amount: 0,
+            total_tokens: 0,
+            total_shares: 0,
+            timestamp: Clock::get()?.unix_timestamp,
+        });
         Ok(())
     }
 
@@ -149,6 +158,15 @@ pub mod simple_vault {
             "Deposit: {} tokens -> {} shares (total_tokens={}, total_shares={})",
             amount, shares, vault.total_tokens, vault.total_shares
         );
+        emit!(VaultSnapshotEvent {
+            vault: vault.key(),
+            action: "deposit".to_string(),
+            user: ctx.accounts.user.key(),
+            amount: net_amount,
+            total_tokens: vault.total_tokens,
+            total_shares: vault.total_shares,
+            timestamp: Clock::get()?.unix_timestamp,
+        });
         Ok(())
     }
 
@@ -198,6 +216,43 @@ pub mod simple_vault {
     /// Админ меняет минимальный депозит
     pub fn set_min_deposit(ctx: Context<SetVaultAdmin>, min_deposit: u64) -> Result<()> {
         ctx.accounts.vault_state.min_deposit = min_deposit;
+        Ok(())
+    }
+
+    /// Админ распределяет доходность в vault (увеличивает total_tokens без выпуска shares → цена 1 share растёт).
+    pub fn distribute_yield(ctx: Context<DistributeYield>, amount: u64) -> Result<()> {
+        require!(amount > 0, VaultError::ZeroAmount);
+        require!(!ctx.accounts.vault_state.in_market, VaultError::InMarket);
+        require!(ctx.accounts.vault_state.total_shares > 0, VaultError::VaultEmpty);
+
+        token::transfer(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                Transfer {
+                    from: ctx.accounts.admin_token_account.to_account_info(),
+                    to: ctx.accounts.vault_token_account.to_account_info(),
+                    authority: ctx.accounts.admin.to_account_info(),
+                },
+            ),
+            amount,
+        )?;
+
+        let vault = &mut ctx.accounts.vault_state;
+        vault.total_tokens = vault.total_tokens.checked_add(amount).ok_or(VaultError::MathOverflow)?;
+
+        msg!(
+            "Yield distributed: +{} tokens (total_tokens={}, total_shares={})",
+            amount, vault.total_tokens, vault.total_shares
+        );
+        emit!(VaultSnapshotEvent {
+            vault: vault.key(),
+            action: "yield".to_string(),
+            user: ctx.accounts.admin.key(),
+            amount,
+            total_tokens: vault.total_tokens,
+            total_shares: vault.total_shares,
+            timestamp: Clock::get()?.unix_timestamp,
+        });
         Ok(())
     }
 
@@ -339,6 +394,15 @@ fn execute_withdraw(ctx: Context<Withdraw>, shares_amount: u64) -> Result<()> {
         "Withdraw: {} shares -> {} tokens (total_tokens={}, total_shares={})",
         shares_amount, tokens_out, vault.total_tokens, vault.total_shares
     );
+    emit!(VaultSnapshotEvent {
+        vault: vault.key(),
+        action: "withdraw".to_string(),
+        user: ctx.accounts.user.key(),
+        amount: tokens_out,
+        total_tokens: vault.total_tokens,
+        total_shares: vault.total_shares,
+        timestamp: Clock::get()?.unix_timestamp,
+    });
     Ok(())
 }
 
@@ -523,6 +587,36 @@ pub struct CloseUserCard<'info> {
 }
 
 #[derive(Accounts)]
+pub struct DistributeYield<'info> {
+    #[account(
+        mut,
+        has_one = admin @ VaultError::Unauthorized,
+        seeds = [b"vault", vault_state.token_mint.as_ref()],
+        bump = vault_state.bump,
+    )]
+    pub vault_state: Account<'info, VaultState>,
+
+    #[account(
+        mut,
+        seeds = [b"vault_tokens", vault_state.token_mint.as_ref()],
+        bump,
+        token::mint = vault_state.token_mint,
+        token::authority = vault_state,
+    )]
+    pub vault_token_account: Account<'info, TokenAccount>,
+
+    #[account(
+        mut,
+        token::mint = vault_state.token_mint,
+        token::authority = admin,
+    )]
+    pub admin_token_account: Account<'info, TokenAccount>,
+
+    pub admin: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
 pub struct Withdraw<'info> {
     #[account(
         mut,
@@ -679,4 +773,19 @@ pub enum VaultError {
     SharesRemaining,
     #[msg("Swap amount exceeds 50% of vault TOKEN_A balance")]
     SwapLimitExceeded,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Events
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[event]
+pub struct VaultSnapshotEvent {
+    pub vault: Pubkey,
+    pub action: String,
+    pub user: Pubkey,
+    pub amount: u64,
+    pub total_tokens: u64,
+    pub total_shares: u64,
+    pub timestamp: i64,
 }
