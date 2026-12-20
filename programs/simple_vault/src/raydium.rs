@@ -20,7 +20,7 @@ use raydium_clmm_cpi::{
     states::{PersonalPositionState, PoolState},
 };
 
-use crate::{VaultError, VaultState};
+use crate::{VaultError, VaultSnapshotEvent, VaultState};
 
 /// Подпись vault PDA: seeds = ["vault", token_mint, bump].
 /// `vault_signer!(signer, vault)` объявляет переменную `signer` для CpiContext::new_with_signer.
@@ -610,6 +610,15 @@ pub fn collect_fees<'a, 'b, 'c: 'info, 'info>(
     vault.fees_collected_b = vault.fees_collected_b.checked_add(gained_b).ok_or(VaultError::MathOverflow)?;
 
     msg!("Fees collected: +{} TOKEN_A, +{} TOKEN_B", gained_a, gained_b);
+    emit!(VaultSnapshotEvent {
+        vault: vault.key(),
+        action: "collect_fees".to_string(),
+        user: ctx.accounts.admin.key(),
+        amount: gained_a,
+        total_tokens: vault.total_tokens,
+        total_shares: vault.total_shares,
+        timestamp: Clock::get()?.unix_timestamp,
+    });
     Ok(())
 }
 
@@ -694,5 +703,14 @@ pub fn sync_vault(ctx: Context<SyncVault>) -> Result<()> {
     vault.in_market = false;
 
     msg!("Vault synced: total_tokens {} -> {}", before, vault.total_tokens);
+    emit!(VaultSnapshotEvent {
+        vault: vault.key(),
+        action: "sync_vault".to_string(),
+        user: ctx.accounts.admin.key(),
+        amount: vault.total_tokens,
+        total_tokens: vault.total_tokens,
+        total_shares: vault.total_shares,
+        timestamp: Clock::get()?.unix_timestamp,
+    });
     Ok(())
 }
