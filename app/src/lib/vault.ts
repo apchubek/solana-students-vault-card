@@ -2,6 +2,7 @@
 import { AnchorProvider, BN, Program } from "@coral-xyz/anchor";
 import {
   createAssociatedTokenAccountIdempotentInstruction,
+  getAccount,
   getAssociatedTokenAddressSync,
   getMint,
 } from "@solana/spl-token";
@@ -11,6 +12,9 @@ import type { SimpleVault } from "../idl/simple_vault";
 import { PROGRAM_ID, RPC_URL, TOKEN_MINT } from "../config";
 import type { BrowserWallet } from "./wallet";
 import { tokenBalance } from "./balance";
+import { tickToPrice } from "./math";
+
+const RAYDIUM_CLMM_DEVNET = new PublicKey("DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH");
 
 export const connection = new Connection(RPC_URL, "confirmed");
 
@@ -45,6 +49,17 @@ export function getProgram(wallet?: BrowserWallet): Program<SimpleVault> {
   return program;
 }
 
+export interface ClmmPositionView {
+  poolId: PublicKey;
+  tickLower: number;
+  tickUpper: number;
+  tickCurrent: number;
+  priceLower: number;
+  priceUpper: number;
+  priceCurrent: number;
+  inRange: boolean;
+}
+
 export interface VaultView {
   admin: PublicKey;
   decimals: number;
@@ -53,6 +68,11 @@ export interface VaultView {
   inMarket: boolean;
   pairSet: boolean;
   positionOpen: boolean;
+  tokenMintB: PublicKey;
+  vaultTokenAccountB: PublicKey;
+  positionNftMint: PublicKey;
+  tokenBBalance: bigint;
+  clmmPosition?: ClmmPositionView;
   feeBps: number;
   feeWallet: PublicKey;
   isPaused: boolean;
@@ -61,20 +81,72 @@ export interface VaultView {
   feesCollectedB: bigint;
 }
 
+async function loadClmmPosition(nftMint: PublicKey): Promise<ClmmPositionView | undefined> {
+  try {
+    const [personalPosPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from("position"), nftMint.toBuffer()],
+      RAYDIUM_CLMM_DEVNET
+    );
+    const posAcc = await connection.getAccountInfo(personalPosPda);
+    if (!posAcc || posAcc.data.length < 81) return undefined;
+
+    const posView = new DataView(posAcc.data.buffer, posAcc.data.byteOffset, posAcc.data.byteLength);
+    const poolId = new PublicKey(posAcc.data.subarray(41, 73));
+    const tickLower = posView.getInt32(73, true);
+    const tickUpper = posView.getInt32(77, true);
+
+    const poolAcc = await connection.getAccountInfo(poolId);
+    if (!poolAcc || poolAcc.data.length < 273) return undefined;
+
+    const poolView = new DataView(poolAcc.data.buffer, poolAcc.data.byteOffset, poolAcc.data.byteLength);
+    const dec0 = poolAcc.data[233];
+    const dec1 = poolAcc.data[234];
+    const tickCurrent = poolView.getInt32(269, true);
+
+    return {
+      poolId,
+      tickLower,
+      tickUpper,
+      tickCurrent,
+      priceLower: tickToPrice(tickLower, dec0, dec1),
+      priceUpper: tickToPrice(tickUpper, dec0, dec1),
+      priceCurrent: tickToPrice(tickCurrent, dec0, dec1),
+      inRange: tickCurrent >= tickLower && tickCurrent < tickUpper,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** null — vault для этого токена ещё не создан. */
 export async function loadVault(): Promise<VaultView | null> {
   const program = getProgram();
   const state = await program.account.vaultState.fetchNullable(vaultPda);
   if (!state) return null;
-  const mint = await getMint(connection, TOKEN_MINT);
+  const pairSet = !state.tokenMintB.equals(PublicKey.default);
+  const positionOpen = !state.positionNftMint.equals(PublicKey.default);
+
+  const [mint, tokenBAcc, clmmPosition] = await Promise.all([
+    getMint(connection, TOKEN_MINT),
+    pairSet
+      ? getAccount(connection, state.vaultTokenAccountB).catch(() => null)
+      : Promise.resolve(null),
+    positionOpen ? loadClmmPosition(state.positionNftMint) : Promise.resolve(undefined),
+  ]);
+
   return {
     admin: state.admin,
     decimals: mint.decimals,
     totalTokens: toBig(state.totalTokens),
     totalShares: toBig(state.totalShares),
     inMarket: state.inMarket,
-    pairSet: !state.tokenMintB.equals(PublicKey.default),
-    positionOpen: !state.positionNftMint.equals(PublicKey.default),
+    pairSet,
+    positionOpen,
+    tokenMintB: state.tokenMintB,
+    vaultTokenAccountB: state.vaultTokenAccountB,
+    positionNftMint: state.positionNftMint,
+    tokenBBalance: tokenBAcc?.amount ?? 0n,
+    clmmPosition,
     feeBps: state.feeBps,
     feeWallet: state.feeWallet,
     isPaused: state.isPaused,
@@ -205,6 +277,18 @@ export function setDepositConfig(
   return getProgram(wallet)
     .methods.setDepositConfig(feeBps, toBN(minDeposit), isPaused)
     .accountsPartial({ vaultState: vaultPda, admin: wallet.publicKey })
+    .rpc();
+}
+
+export function distributeYield(wallet: BrowserWallet, amount: bigint): Promise<string> {
+  return getProgram(wallet)
+    .methods.distributeYield(toBN(amount))
+    .accountsPartial({
+      vaultState: vaultPda,
+      vaultTokenAccount: vaultTokensPda,
+      adminTokenAccount: getAssociatedTokenAddressSync(TOKEN_MINT, wallet.publicKey),
+      admin: wallet.publicKey,
+    })
     .rpc();
 }
 

@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActionForm } from "./components/ActionForm";
+import { ActivityFeed } from "./components/ActivityFeed";
+import { ClmmRangeCard } from "./components/ClmmRangeCard";
+import { LearnSimulator } from "./components/LearnSimulator";
+import { VaultChart } from "./components/VaultChart";
 import { EXPLORER, TOKEN_MINT, TOKEN_SYMBOL } from "./config";
 import { formatAmount, parseAmount } from "./lib/amount";
 import { describeError } from "./lib/errors";
-import { previewShares, previewWithdraw } from "./lib/math";
+import { loadVaultHistory, type VaultHistoryItem } from "./lib/history";
+import { calcUserPosition, previewShares, previewWithdraw } from "./lib/math";
 import {
   closeCard,
   createCard,
   deposit,
+  distributeYield,
   loadUser,
   loadVault,
   setDepositConfig,
@@ -30,20 +36,26 @@ const SHARE_DECIMALS = 6; // share_mint в контракте: mint::decimals = 
 const MIN_SOL = 0.005; // примерно на создание карточки и пары аккаунтов
 
 type Status = { kind: "ok" | "error"; text: string; sig?: string } | null;
+type Tab = "dashboard" | "analytics" | "learn";
 
 const short = (key: string) => `${key.slice(0, 4)}…${key.slice(-4)}`;
 
 export default function App() {
+  const [tab, setTab] = useState<Tab>("dashboard");
   const [wallet, setWallet] = useState<BrowserWallet | null>(null);
   const [vault, setVault] = useState<VaultView | null | undefined>(undefined); // undefined = грузим
   const [user, setUser] = useState<UserView | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [history, setHistory] = useState<VaultHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>(null);
 
   // Поля формы администратора
   const [feeBpsInput, setFeeBpsInput] = useState("");
   const [minDepositInput, setMinDepositInput] = useState("");
+  const [yieldInput, setYieldInput] = useState("25");
 
   // Текущий кошелёк для асинхронного кода: замыкание могло запомнить уже старый
   const walletRef = useRef<BrowserWallet | null>(null);
@@ -62,6 +74,22 @@ export default function App() {
       setVault(v);
       setUser(u);
       setLoadError("");
+      if (v) {
+        setHistoryLoading(true);
+        loadVaultHistory(v.decimals)
+          .then((items) => {
+            if (stale()) return;
+            setHistory(items);
+            setHistoryError("");
+          })
+          .catch((err) => {
+            if (stale()) return;
+            setHistoryError(describeError(err));
+          })
+          .finally(() => {
+            if (!stale()) setHistoryLoading(false);
+          });
+      }
     } catch (e) {
       if (stale()) return;
       setLoadError(describeError(e));
@@ -142,10 +170,10 @@ export default function App() {
   const tokenFmt = (n: bigint) => `${formatAmount(n, vault?.decimals ?? 6)} ${TOKEN_SYMBOL}`;
   const shareFmt = (n: bigint) => `${formatAmount(n, SHARE_DECIMALS)} shares`;
 
-  const sharePrice =
-    vault && vault.totalShares > 0n
-      ? `${(Number(vault.totalTokens) / Number(vault.totalShares)).toFixed(4)} ${TOKEN_SYMBOL}`
-      : `1.0000 ${TOKEN_SYMBOL}`;
+  const sharePriceNum =
+    vault && vault.totalShares > 0n ? Number(vault.totalTokens) / Number(vault.totalShares) : 1;
+  const tvlNum = vault ? Number(vault.totalTokens) / 10 ** vault.decimals : 0;
+  const sharePrice = `${sharePriceNum.toFixed(4)} ${TOKEN_SYMBOL}`;
 
   const blockedReason = vault?.inMarket
     ? "Vault в рынке: внесение и вывод закрыты до sync_vault"
@@ -185,6 +213,30 @@ export default function App() {
         </div>
       </header>
 
+      <nav className="nav-tabs" aria-label="Разделы приложения">
+        <button
+          type="button"
+          className={tab === "dashboard" ? "nav-tab active" : "nav-tab"}
+          onClick={() => setTab("dashboard")}
+        >
+          Дашборд (Vault)
+        </button>
+        <button
+          type="button"
+          className={tab === "analytics" ? "nav-tab active" : "nav-tab"}
+          onClick={() => setTab("analytics")}
+        >
+          CLMM и История ({history.length})
+        </button>
+        <button
+          type="button"
+          className={tab === "learn" ? "nav-tab active" : "nav-tab"}
+          onClick={() => setTab("learn")}
+        >
+          Обучение и Симулятор
+        </button>
+      </nav>
+
       {loadError && <div className="status error">{loadError}</div>}
 
       {status && (
@@ -198,12 +250,15 @@ export default function App() {
         </div>
       )}
 
-      <section className="card">
-        <h2>
-          Состояние Vault
-          {vault?.inMarket && <span className="badge">В рынке</span>}
-          {vault?.isPaused && <span className="badge paused">На паузе</span>}
-        </h2>
+      {tab === "learn" && <LearnSimulator walletKey={wallet?.publicKey} />}
+
+      {tab !== "learn" && (
+        <section className="card">
+          <h2>
+            Состояние Vault
+            {vault?.inMarket && <span className="badge">В рынке</span>}
+            {vault?.isPaused && <span className="badge paused">На паузе</span>}
+          </h2>
         {vault === undefined && !loadError && <p className="muted">Загружаем состояние из devnet…</p>}
         {vault === null && (
           <p className="note">
@@ -266,13 +321,46 @@ export default function App() {
           </>
         )}
       </section>
+      )}
 
-      {vault && (
+      {tab === "dashboard" && vault && (
+        <VaultChart
+          items={history}
+          loading={historyLoading}
+          currentPrice={sharePriceNum}
+          currentTvl={tvlNum}
+        />
+      )}
+
+      {tab === "analytics" && vault && (
+        <>
+          <ClmmRangeCard vault={vault} />
+          <ActivityFeed
+            items={history}
+            decimals={vault.decimals}
+            loading={historyLoading}
+            error={historyError}
+          />
+        </>
+      )}
+
+      {tab === "dashboard" && vault && (
         <section className="card">
           <h2>Мой счёт</h2>
           {!wallet && <p className="muted">Подключите кошелёк, чтобы управлять карточкой, вносить и выводить токены.</p>}
           {wallet && !user && <p className="muted">Загружаем…</p>}
-          {wallet && user && (
+          {wallet && user && (() => {
+            const posStats = calcUserPosition(
+              user.shares,
+              user.card?.deposited ?? 0n,
+              vault.totalTokens,
+              vault.totalShares
+            );
+            const pnlSign = posStats.pnl > 0n ? "+" : posStats.pnl < 0n ? "-" : "";
+            const pnlAbs = posStats.pnl < 0n ? -posStats.pnl : posStats.pnl;
+            const pnlClass = posStats.pnl > 0n ? "ok-text" : posStats.pnl < 0n ? "bad" : "";
+
+            return (
             <>
               <dl className="stats">
                 <div>
@@ -288,8 +376,28 @@ export default function App() {
                   <dd>{shareFmt(user.shares)}</dd>
                 </div>
                 <div>
-                  <dt>{vault.inMarket ? "Стоили до выхода в рынок" : "Они стоят сейчас"}</dt>
-                  <dd>{tokenFmt(previewWithdraw(user.shares, vault.totalTokens, vault.totalShares))}</dd>
+                  <dt>{vault.inMarket ? "Стоили до выхода в рынок" : "Текущая стоимость"}</dt>
+                  <dd>{tokenFmt(posStats.currentValue)}</dd>
+                </div>
+                <div>
+                  <dt>Доходность (PnL)</dt>
+                  <dd className={pnlClass}>
+                    {pnlSign}
+                    {tokenFmt(pnlAbs)} ({pnlSign}
+                    {Math.abs(posStats.pnlPct).toFixed(2)}%)
+                  </dd>
+                </div>
+                <div>
+                  <dt>Доля в vault</dt>
+                  <dd>
+                    {posStats.poolSharePct.toFixed(2)}%
+                    <div className="share-bar">
+                      <div
+                        className="share-bar-fill"
+                        style={{ width: `${Math.min(100, posStats.poolSharePct)}%` }}
+                      />
+                    </div>
+                  </dd>
                 </div>
               </dl>
 
@@ -369,11 +477,12 @@ export default function App() {
                 </>
               )}
             </>
-          )}
+            );
+          })()}
         </section>
       )}
 
-      {vault && isAdmin && wallet && (
+      {tab === "dashboard" && vault && isAdmin && wallet && (
         <section className="card">
           <h2>Панель администратора</h2>
           <div className="admin-grid">
@@ -433,12 +542,62 @@ export default function App() {
               {vault.isPaused ? "Снять с паузы" : "Поставить на паузу"}
             </button>
           </div>
+
+          <hr className="divider" />
+          <h3>Начислить доходность в vault (distribute_yield)</h3>
+          <p className="muted small" style={{ marginBottom: 10 }}>
+            Переводит {TOKEN_SYMBOL} от админа в сейф без выпуска новых shares — цена 1 share сразу растёт, и держатели
+            получают прибыль пропорционально доле.
+          </p>
+          <div className="row" style={{ marginBottom: 8 }}>
+            <input
+              inputMode="decimal"
+              placeholder={`Сумма ${TOKEN_SYMBOL}`}
+              value={yieldInput}
+              onChange={(e) => setYieldInput(e.target.value)}
+              disabled={busy || vault.inMarket || vault.totalShares === 0n}
+              aria-label="Сумма доходности"
+            />
+            {[10, 25, 100].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className="ghost"
+                disabled={busy}
+                onClick={() => setYieldInput(String(preset))}
+              >
+                +{preset}
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={busy || vault.inMarket || vault.totalShares === 0n}
+              onClick={() => {
+                let amt: bigint;
+                try {
+                  amt = parseAmount(yieldInput, vault.decimals);
+                } catch (e: any) {
+                  setStatus({ kind: "error", text: e.message });
+                  return;
+                }
+                if (amt <= 0n) {
+                  setStatus({ kind: "error", text: "Сумма доходности должна быть больше нуля." });
+                  return;
+                }
+                run(`Начислена доходность +${tokenFmt(amt)}.`, () => distributeYield(wallet, amt));
+              }}
+            >
+              Начислить
+            </button>
+          </div>
+          {vault.totalShares === 0n && (
+            <p className="muted small">Сначала пользователь должен сделать первый депозит (total_shares &gt; 0).</p>
+          )}
         </section>
       )}
 
       <footer className="muted small">
-        Операции Raydium CLMM (swap, лимит 50%, open_position, increase_liquidity, collect_fees, close_position,
-        sync_vault) покрыты контрактом и тестами (недели 12–13).
+        Simple Vault · Solana Devnet · Anchor 0.31.1 · Raydium CLMM CPI · TradingView Lightweight Charts
       </footer>
     </div>
   );

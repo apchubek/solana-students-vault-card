@@ -77,9 +77,12 @@
   - `withdraw(shares_amount)` — сжигание shares → перевод `TOKEN_A` из vault пользователю.
   - `withdraw_all` — вывод 100% shares пользователя одной инструкцией.
   - `close_user_card` — закрытие `UserCard` при нулевых shares с возвратом SOL-ренты.
-- **Административные (управление депозитами):**
+- **Административные (управление депозитами и доходностью):**
   - `set_deposit_config(fee_bps, min_deposit, is_paused)` — настройка параметров vault.
   - `set_fee_wallet(fee_wallet)` / `set_paused(is_paused)` / `set_min_deposit(min_deposit)`.
+  - `distribute_yield(amount)` — зачисление прибыли в `TOKEN_A` в vault без минта новых shares (увеличивает `total_tokens` и цену `1 share`).
+- **События (`#[event]`):**
+  - `VaultSnapshotEvent` — фиксирует `action`, `user`, `amount`, `total_tokens`, `total_shares`, `timestamp` при инициализации, депозите, выводе, начислении доходности, сборе комиссий и синхронизации.
 - **Raydium CLMM (Недели 12–13, режим «в рынке» `in_market`):**
   - `add_pair_token` — регистрирует `TOKEN_B` и создаёт `vault_token_account_b`.
   - `swap(amount_in, min_amount_out, a_to_b)` — обмен через Raydium `swap_v2` (для `A → B` лимит ≤ 50% баланса; `u64::MAX` обменивает весь остаток).
@@ -106,11 +109,13 @@
 Фронтенд в директории [`app/`](app) написан на **React + TypeScript + Vite** и работает напрямую с devnet:
 
 - Подключение кошелька **Phantom** (или локального тестового кошелька в режиме `yarn app:dev`).
-- Полная телеметрия Vault: TVL, количество shares, цена 1 share, текущая комиссия (`fee_bps`), минимальный депозит, накопленные комиссии, статус (`Обычный` / `В рынке` / `На паузе`).
-- Управление карточкой (`create_user_card`, `close_user_card` с возвратом SOL-ренты).
-- Депозит и вывод с точным предпросмотром на `bigint` (учитывает `fee_bps` и `min_deposit`), кнопка быстрого полного вывода `withdraw_all`.
-- Встроенная **Панель администратора** (видна только кошельку-админу): изменение комиссии, минимального депозита и переключатель паузы.
-- 19 unit-тестов (`vitest`) для математики, парсинга сумм, PDA, чтения балансов и маппинга ошибок контракта.
+- **График TradingView (`lightweight-charts`):** интерактивный график цены `1 share` и `TVL` на основе реальных on-chain событий `VaultSnapshotEvent` из devnet.
+- **Личный счёт и PnL:** вложено (`Cost Basis`), текущая стоимость shares, нереализованная прибыль/убыток (`PnL` в `TOKEN_A` и `%`) и доля в пуле (`%`).
+- **Вкладка «CLMM и История»:** визуальная шкала ценового диапазона Raydium CLMM (с чтением `PersonalPositionState` и `PoolState` on-chain) и лента транзакций со ссылками в Solana Explorer.
+- **Вкладка «Обучение и Симулятор»:** 4-шаговая схема архитектуры, интерактивная песочница цены shares (слайдеры депозитов, комиссии и доходности) и живой инспектор PDA-адресов на devnet.
+- Управление карточкой (`create_user_card`, `close_user_card` с возвратом SOL-ренты), депозит и вывод (`withdraw` / `withdraw_all`) с точным предпросмотром на `bigint`.
+- Встроенная **Панель администратора** (видна только кошельку-админу): настройка комиссии, минимального депозита, пауза и начисление доходности (`distribute_yield`).
+- 28 unit-тестов (`vitest`) для математики, PnL, симулятора, парсинга истории/событий, PDA, балансов и ошибок контракта.
 
 ---
 
@@ -139,10 +144,15 @@ vault-dev/
     ├── package.json
     ├── vite.config.ts
     └── src/
-        ├── App.tsx                     # Главный экран (Vault, Мой счёт, Админ-панель)
-        ├── components/ActionForm.tsx   # Форма ввода с валидацией и предпросмотром
+        ├── App.tsx                     # Главный экран с вкладками, PnL и Админ-панелью
+        ├── components/
+        │   ├── ActionForm.tsx          # Форма ввода с валидацией и предпросмотром
+        │   ├── VaultChart.tsx          # График цены share и TVL (TradingView lightweight-charts)
+        │   ├── ActivityFeed.tsx        # Лента on-chain транзакций vault
+        │   ├── ClmmRangeCard.tsx       # Визуализация диапазона Raydium CLMM
+        │   └── LearnSimulator.tsx      # Обучение, интерактивный симулятор и инспектор PDA
         ├── idl/                        # Синхронизированные IDL и TypeScript-типы
-        └── lib/                        # vault.ts, math.ts, amount.ts, balance.ts, errors.ts, wallet.ts + тесты
+        └── lib/                        # vault.ts, history.ts, math.ts, amount.ts, balance.ts, errors.ts, wallet.ts + тесты
 ```
 
 ---
