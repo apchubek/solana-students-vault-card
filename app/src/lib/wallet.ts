@@ -5,8 +5,11 @@ import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/w
 
 type AnyTx = Transaction | VersionedTransaction;
 
+export type DevWalletProfile = "alice" | "bob";
+
 export interface BrowserWallet {
   kind: "injected" | "dev";
+  profile?: DevWalletProfile;
   name: string;
   publicKey: PublicKey;
   signTransaction<T extends AnyTx>(tx: T): Promise<T>;
@@ -57,12 +60,16 @@ export function onInjectedEvent(event: "accountChanged" | "disconnect", handler:
   return () => (provider?.off ?? provider?.removeListener)?.call(provider, event, handler);
 }
 
-// ─── Тестовый кошелёк (только `yarn dev`) ───────────────────────────────────
-// Ключ лежит в localStorage браузера — для devnet и проверки без Phantom.
-// В сборку для сайта (`yarn build`) не попадает: App вызывает devWallet() только
-// под `import.meta.env.DEV`, и сборщик выкидывает этот код целиком.
+// ─── Мульти-кошелёк «Алиса / Боб» (только `yarn app:dev`) ──────────────────
+// Ключи хранятся в localStorage браузера — удобно показывать 2 разных инвесторов на защите.
+// В production-сборку (`yarn app:build`) не попадает: App вызывает devWallet() только под `import.meta.env.DEV`.
 
-const DEV_KEY = "simple-vault:dev-wallet";
+const LEGACY_DEV_KEY = "simple-vault:dev-wallet";
+
+const DEV_PROFILES: Record<DevWalletProfile, { storageKey: string; label: string }> = {
+  alice: { storageKey: "simple-vault:dev-wallet:alice", label: "Алиса (Dev)" },
+  bob: { storageKey: "simple-vault:dev-wallet:bob", label: "Боб (Dev)" },
+};
 
 function signWith<T extends AnyTx>(kp: Keypair, tx: T): T {
   if (tx instanceof VersionedTransaction) tx.sign([kp]);
@@ -70,22 +77,28 @@ function signWith<T extends AnyTx>(kp: Keypair, tx: T): T {
   return tx;
 }
 
-export function devWallet(): BrowserWallet {
+export function devWallet(profile: DevWalletProfile = "alice"): BrowserWallet {
+  const meta = DEV_PROFILES[profile];
   let kp: Keypair;
-  const saved = localStorage.getItem(DEV_KEY);
+  let saved = localStorage.getItem(meta.storageKey);
+  // Сохраняем совместимость со старым ключом для Алисы
+  if (!saved && profile === "alice") {
+    saved = localStorage.getItem(LEGACY_DEV_KEY);
+    if (saved) localStorage.setItem(meta.storageKey, saved);
+  }
   if (saved) {
     kp = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(saved)));
   } else {
     kp = Keypair.generate();
-    localStorage.setItem(DEV_KEY, JSON.stringify(Array.from(kp.secretKey)));
+    localStorage.setItem(meta.storageKey, JSON.stringify(Array.from(kp.secretKey)));
   }
   return {
     kind: "dev",
-    name: "Тестовый кошелёк",
+    profile,
+    name: meta.label,
     publicKey: kp.publicKey,
     signTransaction: async (tx) => signWith(kp, tx),
     signAllTransactions: async (txs) => txs.map((tx) => signWith(kp, tx)),
     disconnect: async () => {},
   };
 }
-
