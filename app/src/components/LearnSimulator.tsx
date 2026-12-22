@@ -1,21 +1,30 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { PublicKey } from "@solana/web3.js";
 import { EXPLORER, PROGRAM_ID, TOKEN_MINT, TOKEN_SYMBOL } from "../config";
-import { simulateVaultScenario } from "../lib/math";
+import { simulateVaultScenario, type SimulationInput } from "../lib/math";
 import { cardPda, shareMintPda, vaultPda, vaultTokensPda } from "../lib/vault";
 
 interface Props {
   walletKey?: PublicKey;
+  externalSim?: Partial<SimulationInput> & { nonce: number };
 }
 
 const short = (k: string) => `${k.slice(0, 6)}…${k.slice(-6)}`;
 
-export function LearnSimulator({ walletKey }: Props) {
+export function LearnSimulator({ walletKey, externalSim }: Props) {
   const [aliceDeposit, setAliceDeposit] = useState(100);
   const [bobDeposit, setBobDeposit] = useState(200);
   const [feePct, setFeePct] = useState(1);
   const [yieldPct, setYieldPct] = useState(25);
   const [copied, setCopied] = useState("");
+
+  useEffect(() => {
+    if (!externalSim) return;
+    if (externalSim.aliceDeposit !== undefined) setAliceDeposit(externalSim.aliceDeposit);
+    if (externalSim.bobDeposit !== undefined) setBobDeposit(externalSim.bobDeposit);
+    if (externalSim.feePct !== undefined) setFeePct(externalSim.feePct);
+    if (externalSim.yieldPct !== undefined) setYieldPct(externalSim.yieldPct);
+  }, [externalSim]);
 
   const sim = useMemo(
     () => simulateVaultScenario({ aliceDeposit, bobDeposit, feePct, yieldPct }),

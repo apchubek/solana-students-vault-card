@@ -114,8 +114,10 @@
 - **Вкладка «CLMM и История»:** визуальная шкала ценового диапазона Raydium CLMM (с чтением `PersonalPositionState` и `PoolState` on-chain) и лента транзакций со ссылками в Solana Explorer.
 - **Вкладка «Обучение и Симулятор»:** 4-шаговая схема архитектуры, интерактивная песочница цены shares (слайдеры депозитов, комиссии и доходности) и живой инспектор PDA-адресов на devnet.
 - Управление карточкой (`create_user_card`, `close_user_card` с возвратом SOL-ренты), депозит и вывод (`withdraw` / `withdraw_all`) с точным предпросмотром на `bigint`.
-- Встроенная **Панель администратора** (видна только кошельку-админу): настройка комиссии, минимального депозита, пауза и начисление доходности (`distribute_yield`).
-- 28 unit-тестов (`vitest`) для математики, PnL, симулятора, парсинга истории/событий, PDA, балансов и ошибок контракта.
+- Встроенная **Панель администратора** (видна только кошельку-админу): настройка комиссии, минимального депозита, пауза, быстрые пресеты и начисление доходности (`distribute_yield`).
+- **Анимации и DeFi UX (`framer-motion`):** плавные переходы вкладок, анимированные счётчики чисел (`TVL`, `shares`, цена `share`), shimmer-скелетоны, floating toast-уведомления и живой чек-лист «Путь инвестора».
+- **AI Vault Copilot (`app/src/components/VaultCopilot.tsx`):** встроенный ИИ-куратор с поддержкой **Google Gemini**, **OpenAI / Compatible API** и локального режима. Знает текущее on-chain состояние vault и PnL пользователя, подсвечивает нужные блоки, управляет симулятором и предлагает интерактивные кнопки транзакций по текстовым промптам.
+- 33 unit-теста (`vitest`) для математики, PnL, симулятора, парсинга истории/событий, AI Copilot, PDA, балансов и ошибок контракта.
 
 ---
 
@@ -147,12 +149,17 @@ vault-dev/
         ├── App.tsx                     # Главный экран с вкладками, PnL и Админ-панелью
         ├── components/
         │   ├── ActionForm.tsx          # Форма ввода с валидацией и предпросмотром
-        │   ├── VaultChart.tsx          # График цены share и TVL (TradingView lightweight-charts)
+        │   ├── AnimatedNumber.tsx      # Анимированные числовые счётчики
         │   ├── ActivityFeed.tsx        # Лента on-chain транзакций vault
         │   ├── ClmmRangeCard.tsx       # Визуализация диапазона Raydium CLMM
-        │   └── LearnSimulator.tsx      # Обучение, интерактивный симулятор и инспектор PDA
+        │   ├── LearnSimulator.tsx      # Обучение, интерактивный симулятор и инспектор PDA
+        │   ├── OnboardingChecklist.tsx # Живой прогресс инвестора (5 шагов)
+        │   ├── ToastBanner.tsx         # Всплывающие уведомления транзакций
+        │   ├── VaultChart.tsx          # График цены share и TVL (TradingView lightweight-charts)
+        │   ├── VaultCopilot.tsx        # AI Vault Copilot (Gemini / OpenAI / локальный режим)
+        │   └── VaultSkeleton.tsx       # Shimmer-заглушки
         ├── idl/                        # Синхронизированные IDL и TypeScript-типы
-        └── lib/                        # vault.ts, history.ts, math.ts, amount.ts, balance.ts, errors.ts, wallet.ts + тесты
+        └── lib/                        # vault.ts, history.ts, copilot.ts, math.ts, amount.ts, balance.ts, errors.ts, wallet.ts + тесты
 ```
 
 ---
