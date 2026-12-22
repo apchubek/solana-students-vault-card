@@ -3,13 +3,11 @@ import { AnimatePresence, motion } from "framer-motion";
 import { TOKEN_SYMBOL } from "../config";
 import {
   askCopilot,
-  loadAiSettings,
-  saveAiSettings,
-  type AiProvider,
-  type AiSettings,
+  checkCopilotStatus,
   type CopilotCommand,
   type CopilotContext,
   type CopilotMessage,
+  type CopilotServerStatus,
 } from "../lib/copilot";
 import type { SimulationInput } from "../lib/math";
 
@@ -30,12 +28,15 @@ const INITIAL_MSG: CopilotMessage = {
 
 export function VaultCopilot({ ctx, busy, onNavigate, onSetSimulator, onAction }: Props) {
   const [open, setOpen] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
-  const [settings, setSettings] = useState<AiSettings>(() => loadAiSettings());
+  const [serverStatus, setServerStatus] = useState<CopilotServerStatus>({ configured: false });
   const [messages, setMessages] = useState<CopilotMessage[]>([INITIAL_MSG]);
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    checkCopilotStatus().then(setServerStatus);
+  }, []);
 
   useEffect(() => {
     if (listRef.current) {
@@ -61,7 +62,7 @@ export function VaultCopilot({ ctx, busy, onNavigate, onSetSimulator, onAction }
     setThinking(true);
 
     try {
-      const reply = await askCopilot(nextHistory, prompt, ctx, settings);
+      const reply = await askCopilot(nextHistory, prompt, ctx);
       applyCommands(reply.commands);
       setMessages((prev) => [
         ...prev,
@@ -80,7 +81,7 @@ export function VaultCopilot({ ctx, busy, onNavigate, onSetSimulator, onAction }
           id: `err-${Date.now()}`,
           role: "assistant",
           source: "local",
-          text: `Ошибка API: ${e?.message || String(e)}. Проверьте ключ в ⚙️ или переключитесь на локальный режим (очистив ключ).`,
+          text: `Ошибка DeepSeek API: ${e?.message || String(e)}. Проверьте DEEPSEEK_API_KEY в app/.env.local и перезапустите dev-сервер.`,
         },
       ]);
     } finally {
@@ -88,17 +89,9 @@ export function VaultCopilot({ ctx, busy, onNavigate, onSetSimulator, onAction }
     }
   };
 
-  const updateSettings = (patch: Partial<AiSettings>) => {
-    const next = { ...settings, ...patch };
-    setSettings(next);
-    saveAiSettings(next);
-  };
-
-  const modeLabel = settings.apiKey.trim()
-    ? settings.provider === "gemini"
-      ? "Gemini API"
-      : "OpenAI API"
-    : "Локальный режим";
+  const modeLabel = serverStatus.configured
+    ? `DeepSeek (${serverStatus.model || "deepseek-chat"})`
+    : "Локальный режим · добавь DEEPSEEK_API_KEY в app/.env.local";
 
   const quickPrompts = [
     "Что мне сейчас выгодно сделать?",
@@ -160,14 +153,6 @@ export function VaultCopilot({ ctx, busy, onNavigate, onSetSimulator, onAction }
                 <button
                   type="button"
                   className="ghost small-btn"
-                  onClick={() => setShowSettings((v) => !v)}
-                  title="Настройки API"
-                >
-                  ⚙️ API
-                </button>
-                <button
-                  type="button"
-                  className="ghost small-btn"
                   onClick={() => setMessages([INITIAL_MSG])}
                 >
                   Очистить
@@ -182,47 +167,6 @@ export function VaultCopilot({ ctx, busy, onNavigate, onSetSimulator, onAction }
                 </button>
               </div>
             </div>
-
-            {showSettings && (
-              <div className="copilot-settings">
-                <div className="field">
-                  <label htmlFor="ai-provider">Провайдер API</label>
-                  <select
-                    id="ai-provider"
-                    value={settings.provider}
-                    onChange={(e) => updateSettings({ provider: e.target.value as AiProvider })}
-                  >
-                    <option value="gemini">Google Gemini (gemini-2.5-flash)</option>
-                    <option value="openai">OpenAI / Compatible (gpt-4o-mini)</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor="ai-key">API-ключ (хранится только в браузере)</label>
-                  <input
-                    id="ai-key"
-                    type="password"
-                    placeholder={settings.provider === "gemini" ? "AIza..." : "sk-..."}
-                    value={settings.apiKey}
-                    onChange={(e) => updateSettings({ apiKey: e.target.value })}
-                  />
-                </div>
-                {settings.provider === "openai" && (
-                  <div className="field">
-                    <label htmlFor="ai-base">Base URL (опционально)</label>
-                    <input
-                      id="ai-base"
-                      placeholder="https://api.openai.com/v1"
-                      value={settings.openaiBaseUrl ?? ""}
-                      onChange={(e) => updateSettings({ openaiBaseUrl: e.target.value })}
-                    />
-                  </div>
-                )}
-                <p className="muted small" style={{ marginTop: 6 }}>
-                  Без ключа бот работает в локальном режиме и всё равно распознаёт команды проекта. Ключ также можно
-                  задать в <code>app/.env.local</code> через <code>VITE_GEMINI_API_KEY</code>.
-                </p>
-              </div>
-            )}
 
             <div className="copilot-messages" ref={listRef}>
               {messages.map((m) => {
@@ -291,4 +235,3 @@ export function VaultCopilot({ ctx, busy, onNavigate, onSetSimulator, onAction }
     </>
   );
 }
-

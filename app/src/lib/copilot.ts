@@ -4,15 +4,6 @@ import type { VaultHistoryItem } from "./history";
 import { calcUserPosition, previewShares, type SimulationInput } from "./math";
 import type { UserView, VaultView } from "./vault";
 
-export type AiProvider = "gemini" | "openai";
-
-export interface AiSettings {
-  provider: AiProvider;
-  apiKey: string;
-  model?: string;
-  openaiBaseUrl?: string;
-}
-
 export type CopilotCommand =
   | { type: "navigate"; tab: "dashboard" | "analytics" | "learn"; spotlight?: "vault" | "chart" | "account" | "admin" }
   | { type: "propose_create_card" }
@@ -28,7 +19,7 @@ export interface CopilotMessage {
   role: "user" | "assistant";
   text: string;
   commands?: CopilotCommand[];
-  source?: "gemini" | "openai" | "local";
+  source?: "deepseek" | "local";
 }
 
 export interface CopilotContext {
@@ -39,34 +30,18 @@ export interface CopilotContext {
   history: VaultHistoryItem[];
 }
 
-const STORAGE_KEY = "simple-vault:ai-settings";
-
-export function loadAiSettings(): AiSettings {
-  const envGemini = import.meta.env.VITE_GEMINI_API_KEY as string | undefined;
-  const envOpenAi = import.meta.env.VITE_OPENAI_API_KEY as string | undefined;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<AiSettings>;
-      return {
-        provider: parsed.provider === "openai" ? "openai" : "gemini",
-        apiKey: parsed.apiKey ?? (parsed.provider === "openai" ? envOpenAi ?? "" : envGemini ?? ""),
-        model: parsed.model,
-        openaiBaseUrl: parsed.openaiBaseUrl,
-      };
-    }
-  } catch {
-    // ignore invalid localStorage
-  }
-  if (envOpenAi && !envGemini) return { provider: "openai", apiKey: envOpenAi };
-  return { provider: "gemini", apiKey: envGemini ?? "" };
+export interface CopilotServerStatus {
+  configured: boolean;
+  model?: string;
 }
 
-export function saveAiSettings(settings: AiSettings): void {
+export async function checkCopilotStatus(): Promise<CopilotServerStatus> {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    const res = await fetch("/api/copilot/status");
+    if (!res.ok) return { configured: false };
+    return (await res.json()) as CopilotServerStatus;
   } catch {
-    // ignore storage errors
+    return { configured: false };
   }
 }
 
@@ -155,14 +130,13 @@ export function parseCopilotReply(raw: string): { text: string; commands: Copilo
   return { text: cleanText || "Готово! Выбери действие ниже.", commands };
 }
 
-/** Локальный интеллектуальный режим (работает мгновенно даже без API-ключа). */
+/** Локальный интеллектуальный режим (работает мгновенно, если DEEPSEEK_API_KEY ещё не задан в .env). */
 export function localSmartFallback(prompt: string, ctx: CopilotContext): { text: string; commands: CopilotCommand[] } {
   const q = prompt.toLowerCase();
   const v = ctx.vault;
   const dec = v?.decimals ?? 6;
   const sharePrice = v && v.totalShares > 0n ? Number(v.totalTokens) / Number(v.totalShares) : 1;
 
-  // 1. Симулятор с процентом (например "симулятор +40%" или "прибыль 60%")
   if (/симулятор|песочниц|смоделируй/.test(q)) {
     const pctMatch = q.match(/([+-]?\d+)\s*%/);
     const yieldPct = pctMatch ? Math.max(-30, Math.min(100, Number(pctMatch[1]))) : 40;
@@ -175,7 +149,6 @@ export function localSmartFallback(prompt: string, ctx: CopilotContext): { text:
     };
   }
 
-  // 2. Запрос на депозит ("внеси 50", "купить/вложить 100")
   const depMatch = q.match(/(?:внес|депозит|пополн|влож|куп)\S*\s+(\d+(?:[.,]\d+)?)/);
   if (depMatch) {
     const amt = Number(depMatch[1].replace(",", "."));
@@ -192,7 +165,6 @@ export function localSmartFallback(prompt: string, ctx: CopilotContext): { text:
     }
   }
 
-  // 3. Вывод средств
   if (/вывед|забр|withdraw/.test(q)) {
     if (/вс[её]|all|полностью/.test(q)) {
       return {
@@ -216,7 +188,6 @@ export function localSmartFallback(prompt: string, ctx: CopilotContext): { text:
     }
   }
 
-  // 4. Карточка / Закрытие карточки
   if (/закр.*карточ|верн.*sol|close_user_card/.test(q)) {
     return {
       text: "Закрыть `UserCard` можно, когда на ней `0 shares` — контракт вернёт ~0.001 SOL ренты на ваш кошелёк.",
@@ -236,7 +207,6 @@ export function localSmartFallback(prompt: string, ctx: CopilotContext): { text:
     };
   }
 
-  // 5. Начисление доходности / Админка
   if (/админ|доходност|yield/.test(q)) {
     const yMatch = q.match(/(\d+(?:[.,]\d+)?)/);
     const amt = yMatch ? Number(yMatch[1].replace(",", ".")) : 25;
@@ -250,7 +220,6 @@ export function localSmartFallback(prompt: string, ctx: CopilotContext): { text:
     };
   }
 
-  // 6. Объяснение PnL, цены share или рекомендации («что мне сделать»)
   if (/pnl|цен|share|прибыл|состоян|что.*дела|совет|помог|рекоменд/.test(q)) {
     if (!ctx.walletAddress) {
       return {
@@ -291,7 +260,6 @@ export function localSmartFallback(prompt: string, ctx: CopilotContext): { text:
     };
   }
 
-  // 7. Raydium CLMM / История / График
   if (/raydium|clmm|график|истори|пул|сделк/.test(q)) {
     return {
       text: "Переключаю на вкладку **CLMM и История** — там видна шкала ценового диапазона Raydium CLMM и лента реальных devnet-транзакций.",
@@ -300,77 +268,44 @@ export function localSmartFallback(prompt: string, ctx: CopilotContext): { text:
   }
 
   return {
-    text: `Я AI-куратор **Simple Vault** (локальный режим — для свободного общения подключите ключ Gemini или OpenAI через ⚙️). Я могу:\n• Объяснить цену share (\`${sharePrice.toFixed(4)} ${TOKEN_SYMBOL}\`) и ваш PnL\n• Предложить депозит (*«внеси 50»*) или вывод (*«выведи всё»*)\n• Открыть симулятор (*«симулятор +50%»*) или подсветить нужный блок.`,
+    text: `Я AI-куратор **Simple Vault** (локальный режим — для DeepSeek API укажите \`DEEPSEEK_API_KEY\` в \`app/.env.local\`). Я могу:\n• Объяснить цену share (\`${sharePrice.toFixed(4)} ${TOKEN_SYMBOL}\`) и ваш PnL\n• Предложить депозит (*«внеси 50»*) или вывод (*«выведи всё»*)\n• Открыть симулятор (*«симулятор +50%»*) или подсветить нужный блок.`,
     commands: [{ type: "navigate", tab: "learn" }],
   };
 }
 
+/** Отправляет запрос на серверный прокси /api/copilot (ключ DeepSeek хранится только в .env). */
 export async function askCopilot(
   historyMessages: CopilotMessage[],
   userPrompt: string,
-  ctx: CopilotContext,
-  settings: AiSettings
-): Promise<{ text: string; commands: CopilotCommand[]; source: "gemini" | "openai" | "local" }> {
-  const key = settings.apiKey.trim();
-  if (!key) {
-    return { ...localSmartFallback(userPrompt, ctx), source: "local" };
-  }
-
+  ctx: CopilotContext
+): Promise<{ text: string; commands: CopilotCommand[]; source: "deepseek" | "local" }> {
   const systemPrompt = buildVaultSystemPrompt(ctx);
-  const recent = historyMessages.slice(-8);
+  const recent = historyMessages.slice(-8).map((m) => ({ role: m.role, content: m.text }));
 
-  if (settings.provider === "gemini") {
-    const model = settings.model?.trim() || "gemini-2.5-flash";
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-    const contents = [
-      ...recent.map((m) => ({
-        role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.text }],
-      })),
-      { role: "user", parts: [{ text: userPrompt }] },
-    ];
-    const res = await fetch(url, {
+  try {
+    const res = await fetch("/api/copilot", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents,
-        generationConfig: { temperature: 0.4, maxOutputTokens: 700 },
+        systemPrompt,
+        messages: [...recent, { role: "user", content: userPrompt }],
       }),
     });
+
+    if (res.status === 503 || res.status === 404) {
+      return { ...localSmartFallback(userPrompt, ctx), source: "local" };
+    }
+
     const json = await res.json();
     if (!res.ok) {
-      throw new Error(json?.error?.message || `Gemini API error (${res.status})`);
+      throw new Error(json?.error || `DeepSeek proxy error (${res.status})`);
     }
-    const rawText = json?.candidates?.[0]?.content?.parts?.map((p: any) => p.text).join("") ?? "";
-    return { ...parseCopilotReply(rawText), source: "gemini" };
+    return { ...parseCopilotReply(String(json.text ?? "")), source: "deepseek" };
+  } catch (err: any) {
+    // Если бэкенд-прокси недоступен (например, статический хостинг без сервера) — переключаемся на локальный режим
+    if (err instanceof TypeError) {
+      return { ...localSmartFallback(userPrompt, ctx), source: "local" };
+    }
+    throw err;
   }
-
-  // OpenAI / OpenAI-compatible API
-  const base = (settings.openaiBaseUrl?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
-  const model = settings.model?.trim() || "gpt-4o-mini";
-  const res = await fetch(`${base}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.4,
-      max_tokens: 700,
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...recent.map((m) => ({ role: m.role, content: m.text })),
-        { role: "user", content: userPrompt },
-      ],
-    }),
-  });
-  const json = await res.json();
-  if (!res.ok) {
-    throw new Error(json?.error?.message || `OpenAI API error (${res.status})`);
-  }
-  const rawText = json?.choices?.[0]?.message?.content ?? "";
-  return { ...parseCopilotReply(rawText), source: "openai" };
 }
-
