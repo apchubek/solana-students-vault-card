@@ -77,10 +77,14 @@
   - `withdraw(shares_amount)` — сжигание shares → перевод `TOKEN_A` из vault пользователю.
   - `withdraw_all` — вывод 100% shares пользователя одной инструкцией.
   - `close_user_card` — закрытие `UserCard` при нулевых shares с возвратом SOL-ренты.
-- **Административные (управление депозитами и доходностью):**
+- **Административные (управление депозитами, безопасностью, ролями и доходностью):**
   - `set_deposit_config(fee_bps, min_deposit, is_paused)` — настройка параметров vault.
   - `set_fee_wallet(fee_wallet)` / `set_paused(is_paused)` / `set_min_deposit(min_deposit)`.
-  - `distribute_yield(amount)` — зачисление прибыли в `TOKEN_A` в vault без минта новых shares (увеличивает `total_tokens` и цену `1 share`).
+  - `set_lockup(lockup_secs)` — **Withdraw Cooldown / Lockup** (защита от входа перед `distribute_yield`, хранит `last_deposit_ts` в `UserCard`).
+  - `set_performance_fee(performance_fee_bps)` — **Performance Fee** (комиссия с начисляемой прибыли на `fee_wallet`, макс. 50%).
+  - `set_strategist(new_strategist)` — **разделение ролей (`admin` vs `strategist`)**: стратег может управлять позициями Raydium CLMM и вызывать `distribute_yield`, но не имеет прав менять `fee_wallet`, паузу, комиссии или админа.
+  - `transfer_admin(new_admin)` — передача прав администратора vault на другой кошелёк.
+  - `distribute_yield(amount)` — зачисление прибыли в `TOKEN_A` в vault без минта новых shares (доступно админу и стратегу; автоматически удерживает `performance_fee_bps` на `fee_wallet`).
 - **События (`#[event]`):**
   - `VaultSnapshotEvent` — фиксирует `action`, `user`, `amount`, `total_tokens`, `total_shares`, `timestamp` при инициализации, депозите, выводе, начислении доходности, сборе комиссий и синхронизации.
 - **Raydium CLMM (Недели 12–13, режим «в рынке» `in_market`):**
@@ -116,7 +120,7 @@
 - **Вкладка «CLMM и История»:** визуальная шкала ценового диапазона Raydium CLMM (с чтением `PersonalPositionState` и `PoolState` on-chain), лента транзакций с фильтрами по типу операции, тумблером **«Только мои транзакции»** и экспортом в **CSV** (`Скачать отчёт CSV`).
 - **Вкладка «Обучение и Симулятор»:** 4-шаговая схема архитектуры, интерактивная песочница цены shares (слайдеры депозитов, комиссии и доходности) и живой инспектор PDA-адресов на devnet.
 - Управление карточкой (`create_user_card`, `close_user_card` с возвратом SOL-ренты), депозит и вывод (`withdraw` / `withdraw_all`) с точным предпросмотром на `bigint`.
-- Встроенная **Панель администратора** (видна только кошельку-админу): настройка комиссии, минимального депозита, пауза, быстрые пресеты и начисление доходности (`distribute_yield`).
+- Встроенная **Панель администратора и стратега** (разделение ролей `admin` vs `strategist`): настройка комиссии депозита, минимального депозита, паузы, **Cooldown/Lockup** (с живым таймером обратного отсчёта на форме вывода), **Performance Fee**, назначение `strategist`, передача прав (`transfer_admin`) и начисление доходности (`distribute_yield`).
 - **Анимации и DeFi UX (`framer-motion`):** плавные переходы вкладок, анимированные счётчики чисел (`TVL`, `shares`, цена `share`), shimmer-скелетоны, floating toast-уведомления и живой чек-лист «Путь инвестора».
 - **AI Vault Copilot (`app/src/components/VaultCopilot.tsx`):** встроенный ИИ-куратор на базе **DeepSeek API с потоковым выводом (SSE Streaming)** (через серверный прокси в `vite.config.ts` и `DEEPSEEK_API_KEY` в `app/.env.local`, без хранения ключа в браузере) + локальный fallback-режим. Поддерживает интерактивную **авто-экскурсию по проекту** («Провести тур» с переключением вкладок и подсветкой блоков), знает on-chain состояние vault и PnL, управляет симулятором и предлагает кнопки транзакций по текстовым промптам.
 - 39 unit-тестов (`vitest`) для математики, прогноза доходности, PnL, симулятора, фильтрации/CSV-экспорта истории, AI Copilot (streaming + тур), мульти-кошелька, PDA, балансов и ошибок контракта.
@@ -234,3 +238,6 @@ cp app/.env.example app/.env.local
 | `SwapLimitExceeded` | Попытка обменять `> 50%` `TOKEN_A` за один `swap` | Уменьшите сумму обмена до `≤ 50%` баланса |
 | `WrongPool` / `NoOpenPosition` | Передан чужой пул или позиция | Сверьте `pool_state` и `position_nft_mint` |
 | `PositionOpen` / `TokenBNotZero` | Нельзя синхронизировать vault при открытой позиции или остатке `TOKEN_B` | Закройте позицию и обменяйте весь `TOKEN_B` (`u64::MAX`) перед `sync_vault` |
+| `WithdrawLocked` | Не прошло время Cooldown/Lockup после последнего депозита | Дождитесь окончания таймера `withdraw_lockup_secs` |
+| `InvalidLockup` / `InvalidPerformanceFee` | Недопустимое значение lockup (> 30 дней) или performance fee (> 50%) | Укажите корректные параметры |
+| `InvalidAdmin` / `InvalidStrategist` | Передан пустой (`default`) адрес при смене роли | Укажите валидный Solana-адрес |

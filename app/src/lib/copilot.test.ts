@@ -12,6 +12,7 @@ import {
 const mockCtx: CopilotContext = {
   vault: {
     admin: new PublicKey("3vR22L1vDpqxrxrvx3CXqgixUeWsG24UFSE4griuznEe"),
+    strategist: new PublicKey("3vR22L1vDpqxrxrvx3CXqgixUeWsG24UFSE4griuznEe"),
     decimals: 6,
     totalTokens: 136_000_000n,
     totalShares: 111_000_000n,
@@ -28,12 +29,14 @@ const mockCtx: CopilotContext = {
     minDeposit: 0n,
     feesCollectedA: 0n,
     feesCollectedB: 0n,
+    withdrawLockupSecs: 0,
+    performanceFeeBps: 0,
   },
   user: {
     sol: 4.9,
     tokens: 889_000_000n,
     shares: 111_000_000n,
-    card: { deposited: 111_000_000n, shares: 111_000_000n },
+    card: { deposited: 111_000_000n, shares: 111_000_000n, lastDepositTs: 0 },
   },
   walletAddress: "DVLNwcxcupYbgLwjnVnKBzvn5Wn1T8GB9f8phqKnCg6p",
   isAdmin: false,

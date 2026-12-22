@@ -1,7 +1,7 @@
 {
   "rpcUrl": "https://api.devnet.solana.com",
   "programId": "GTNevcsACWZWWH1PMYbKmtcZCS5NJfgqUGnjNunqwNfT",
-  "tokenMint": "Fzukqfb3P5ZCkBQcsyK7RbxWBABpmi6ecNBhvzNbFQDA",
+  "tokenMint": "D8TRyvUNKM2UBTgjdACJv5tVHAs16QYZjyPMcpN8HEJa",
   "tokenSymbol": "TOKEN_A",
   "admin": "3vR22L1vDpqxrxrvx3CXqgixUeWsG24UFSE4griuznEe"
 }

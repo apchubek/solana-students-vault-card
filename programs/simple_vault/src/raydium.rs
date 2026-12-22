@@ -50,7 +50,7 @@ fn check_pool(vault: &VaultState, pool: &PoolState) -> Result<()> {
 pub struct AddPairToken<'info> {
     #[account(
         mut,
-        has_one = admin @ VaultError::Unauthorized,
+        constraint = (admin.key() == vault_state.admin || admin.key() == vault_state.strategist) @ VaultError::Unauthorized,
         seeds = [b"vault", vault_state.token_mint.as_ref()],
         bump = vault_state.bump,
     )]
@@ -101,7 +101,7 @@ pub struct VaultSwap<'info> {
 
     #[account(
         mut,
-        has_one = admin @ VaultError::Unauthorized,
+        constraint = (admin.key() == vault_state.admin || admin.key() == vault_state.strategist) @ VaultError::Unauthorized,
         seeds = [b"vault", vault_state.token_mint.as_ref()],
         bump = vault_state.bump,
     )]
@@ -246,7 +246,7 @@ pub struct VaultOpenPosition<'info> {
 
     #[account(
         mut,
-        has_one = admin @ VaultError::Unauthorized,
+        constraint = (admin.key() == vault_state.admin || admin.key() == vault_state.strategist) @ VaultError::Unauthorized,
         seeds = [b"vault", vault_state.token_mint.as_ref()],
         bump = vault_state.bump,
     )]
@@ -433,7 +433,7 @@ pub struct VaultPosition<'info> {
 
     #[account(
         mut,
-        has_one = admin @ VaultError::Unauthorized,
+        constraint = (admin.key() == vault_state.admin || admin.key() == vault_state.strategist) @ VaultError::Unauthorized,
         seeds = [b"vault", vault_state.token_mint.as_ref()],
         bump = vault_state.bump,
     )]
@@ -677,7 +677,7 @@ pub struct SyncVault<'info> {
 
     #[account(
         mut,
-        has_one = admin @ VaultError::Unauthorized,
+        constraint = (admin.key() == vault_state.admin || admin.key() == vault_state.strategist) @ VaultError::Unauthorized,
         seeds = [b"vault", vault_state.token_mint.as_ref()],
         bump = vault_state.bump,
     )]

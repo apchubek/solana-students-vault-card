@@ -74,6 +74,7 @@ describe("simple_vault", () => {
         shareMint: shareMintPDA,
         userTokenAccount: tokenAcc[user.publicKey.toBase58()],
         userShareAccount: shareAcc[user.publicKey.toBase58()],
+        feeWallet: null,
         user: user.publicKey,
       } as any)
       .signers([user])
@@ -453,6 +454,7 @@ describe("simple_vault", () => {
               vaultState: vault2,
               vaultTokenAccount: vaultToken2,
               adminTokenAccount: uToken[u1.publicKey.toBase58()],
+              feeWallet: null,
               admin: u1.publicKey,
             } as any)
             .signers([u1])
@@ -466,6 +468,7 @@ describe("simple_vault", () => {
           vaultState: vault2,
           vaultTokenAccount: vaultToken2,
           adminTokenAccount: adminYieldAcc,
+          feeWallet: null,
           admin: admin.publicKey,
         } as any)
         .rpc();
@@ -490,6 +493,138 @@ describe("simple_vault", () => {
         .rpc();
       const balAfter = (await getAccount(provider.connection, uToken[u1.publicKey.toBase58()])).amount;
       assert.equal(balAfter - balBefore, BigInt(125 * UNIT));
+    });
+
+    it("Cooldown/Lockup (set_lockup): блокирует мгновенный вывод после депозита", async () => {
+      await program.methods
+        .setLockup(new anchor.BN(120))
+        .accounts({ vaultState: vault2, admin: admin.publicKey } as any)
+        .rpc();
+
+      await deposit2(u1, 50 * UNIT);
+
+      await mustFail(
+        () =>
+          program.methods
+            .withdrawAll()
+            .accounts({
+              vaultState: vault2,
+              userCard: card2(u1.publicKey),
+              vaultTokenAccount: vaultToken2,
+              shareMint: shareMint2,
+              userTokenAccount: uToken[u1.publicKey.toBase58()],
+              userShareAccount: uShare[u1.publicKey.toBase58()],
+              user: u1.publicKey,
+            } as any)
+            .signers([u1])
+            .rpc(),
+        "вывод сразу после депозита при lockup=120s должен падать с WithdrawLocked"
+      );
+
+      // Снимаем lockup и выводим обратно
+      await program.methods
+        .setLockup(new anchor.BN(0))
+        .accounts({ vaultState: vault2, admin: admin.publicKey } as any)
+        .rpc();
+
+      await program.methods
+        .withdrawAll()
+        .accounts({
+          vaultState: vault2,
+          userCard: card2(u1.publicKey),
+          vaultTokenAccount: vaultToken2,
+          shareMint: shareMint2,
+          userTokenAccount: uToken[u1.publicKey.toBase58()],
+          userShareAccount: uShare[u1.publicKey.toBase58()],
+          user: u1.publicKey,
+        } as any)
+        .signers([u1])
+        .rpc();
+    });
+
+    it("Performance Fee + Strategist + transfer_admin: разделение ролей и смена админа", async () => {
+      const strategist = u2;
+      const newAdmin = u3;
+
+      // Назначаем Performance Fee 10% (1000 bps) и отдельного стратега
+      await program.methods
+        .setPerformanceFee(1000)
+        .accounts({ vaultState: vault2, admin: admin.publicKey } as any)
+        .rpc();
+      await program.methods
+        .setStrategist(strategist.publicKey)
+        .accounts({ vaultState: vault2, admin: admin.publicKey } as any)
+        .rpc();
+
+      // Стратег НЕ может менять fee_wallet или паузу
+      await mustFail(
+        () =>
+          program.methods
+            .setPaused(true)
+            .accounts({ vaultState: vault2, admin: strategist.publicKey } as any)
+            .signers([strategist])
+            .rpc(),
+        "strategist не может ставить vault на паузу"
+      );
+      await mustFail(
+        () =>
+          program.methods
+            .setFeeWallet(uToken[strategist.publicKey.toBase58()])
+            .accounts({ vaultState: vault2, admin: strategist.publicKey } as any)
+            .signers([strategist])
+            .rpc(),
+        "strategist не может менять fee_wallet"
+      );
+
+      // Стратег МОЖЕТ распределять доходность; 10% уходит на fee_wallet, 90% в vault
+      await deposit2(u1, 100 * UNIT);
+      await mintTo(provider.connection, admin, mint2, uToken[strategist.publicKey.toBase58()], admin, 50 * UNIT);
+
+      const feeBefore = (await getAccount(provider.connection, feeWalletAcc)).amount;
+      await program.methods
+        .distributeYield(new anchor.BN(50 * UNIT))
+        .accounts({
+          vaultState: vault2,
+          vaultTokenAccount: vaultToken2,
+          adminTokenAccount: uToken[strategist.publicKey.toBase58()],
+          feeWallet: feeWalletAcc,
+          admin: strategist.publicKey,
+        } as any)
+        .signers([strategist])
+        .rpc();
+
+      const feeAfter = (await getAccount(provider.connection, feeWalletAcc)).amount;
+      assert.equal(feeAfter - feeBefore, BigInt(5 * UNIT), "10% performance fee должно уйти на fee_wallet");
+
+      const vaultAfter = await program.account.vaultState.fetch(vault2);
+      assert.equal(vaultAfter.totalTokens.toNumber(), 145 * UNIT, "90% (+45) должно попасть в vault");
+
+      // transfer_admin: передаём права новому админу и проверяем, что старый потерял права
+      await program.methods
+        .transferAdmin(newAdmin.publicKey)
+        .accounts({ vaultState: vault2, admin: admin.publicKey } as any)
+        .rpc();
+
+      await mustFail(
+        () =>
+          program.methods
+            .setPaused(true)
+            .accounts({ vaultState: vault2, admin: admin.publicKey } as any)
+            .rpc(),
+        "старый админ больше не может управлять vault"
+      );
+
+      // Новый админ управляет vault и возвращает права обратно
+      await program.methods
+        .setPerformanceFee(0)
+        .accounts({ vaultState: vault2, admin: newAdmin.publicKey } as any)
+        .signers([newAdmin])
+        .rpc();
+      await program.methods
+        .transferAdmin(admin.publicKey)
+        .accounts({ vaultState: vault2, admin: newAdmin.publicKey } as any)
+        .signers([newAdmin])
+        .rpc();
     });
   });
 });

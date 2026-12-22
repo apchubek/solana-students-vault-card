@@ -15,6 +15,7 @@ pub mod simple_vault {
     pub fn initialize_vault(ctx: Context<InitializeVault>) -> Result<()> {
         let vault = &mut ctx.accounts.vault_state;
         vault.admin = ctx.accounts.admin.key();
+        vault.strategist = ctx.accounts.admin.key();
         vault.token_mint = ctx.accounts.token_mint.key();
         vault.vault_token_account = ctx.accounts.vault_token_account.key();
         vault.share_mint = ctx.accounts.share_mint.key();
@@ -27,6 +28,8 @@ pub mod simple_vault {
         vault.min_deposit = 0;
         vault.fees_collected_a = 0;
         vault.fees_collected_b = 0;
+        vault.withdraw_lockup_secs = 0;
+        vault.performance_fee_bps = 0;
 
         msg!("Vault initialized for mint: {}", vault.token_mint);
         emit!(VaultSnapshotEvent {
@@ -150,9 +153,11 @@ pub mod simple_vault {
         vault.total_shares = vault.total_shares.checked_add(shares).ok_or(VaultError::MathOverflow)?;
         vault.fees_collected_a = vault.fees_collected_a.checked_add(fee_amount).ok_or(VaultError::MathOverflow)?;
 
+        let now = Clock::get()?.unix_timestamp;
         let card = &mut ctx.accounts.user_card;
         card.deposited = card.deposited.checked_add(net_amount).ok_or(VaultError::MathOverflow)?;
         card.shares = card.shares.checked_add(shares).ok_or(VaultError::MathOverflow)?;
+        card.last_deposit_ts = now;
 
         msg!(
             "Deposit: {} tokens -> {} shares (total_tokens={}, total_shares={})",
@@ -165,7 +170,7 @@ pub mod simple_vault {
             amount: net_amount,
             total_tokens: vault.total_tokens,
             total_shares: vault.total_shares,
-            timestamp: Clock::get()?.unix_timestamp,
+            timestamp: now,
         });
         Ok(())
     }
@@ -219,11 +224,113 @@ pub mod simple_vault {
         Ok(())
     }
 
-    /// Админ распределяет доходность в vault (увеличивает total_tokens без выпуска shares → цена 1 share растёт).
+    /// Админ задаёт задержку вывода после депозита (Cooldown / Lockup в секундах, защита от входа перед Yield).
+    pub fn set_lockup(ctx: Context<SetVaultAdmin>, lockup_secs: i64) -> Result<()> {
+        require!(lockup_secs >= 0 && lockup_secs <= 30 * 86_400, VaultError::InvalidLockup);
+        let vault = &mut ctx.accounts.vault_state;
+        vault.withdraw_lockup_secs = lockup_secs;
+        emit!(VaultSnapshotEvent {
+            vault: vault.key(),
+            action: "set_lockup".to_string(),
+            user: ctx.accounts.admin.key(),
+            amount: lockup_secs as u64,
+            total_tokens: vault.total_tokens,
+            total_shares: vault.total_shares,
+            timestamp: Clock::get()?.unix_timestamp,
+        });
+        Ok(())
+    }
+
+    /// Админ задаёт Performance Fee (комиссию с начисляемой прибыли в bps, максимум 5000 = 50%).
+    pub fn set_performance_fee(ctx: Context<SetVaultAdmin>, performance_fee_bps: u16) -> Result<()> {
+        require!(performance_fee_bps <= 5_000, VaultError::InvalidPerformanceFee);
+        let vault = &mut ctx.accounts.vault_state;
+        vault.performance_fee_bps = performance_fee_bps;
+        emit!(VaultSnapshotEvent {
+            vault: vault.key(),
+            action: "set_performance_fee".to_string(),
+            user: ctx.accounts.admin.key(),
+            amount: performance_fee_bps as u64,
+            total_tokens: vault.total_tokens,
+            total_shares: vault.total_shares,
+            timestamp: Clock::get()?.unix_timestamp,
+        });
+        Ok(())
+    }
+
+    /// Админ назначает отдельного стратега (strategist): он может управлять позициями Raydium и доходностью,
+    /// но не имеет прав менять fee_wallet, паузу, комиссии или администратора.
+    pub fn set_strategist(ctx: Context<SetVaultAdmin>, new_strategist: Pubkey) -> Result<()> {
+        require_keys_neq!(new_strategist, Pubkey::default(), VaultError::InvalidStrategist);
+        let vault = &mut ctx.accounts.vault_state;
+        vault.strategist = new_strategist;
+        msg!("Strategist updated to: {}", new_strategist);
+        emit!(VaultSnapshotEvent {
+            vault: vault.key(),
+            action: "set_strategist".to_string(),
+            user: new_strategist,
+            amount: 0,
+            total_tokens: vault.total_tokens,
+            total_shares: vault.total_shares,
+            timestamp: Clock::get()?.unix_timestamp,
+        });
+        Ok(())
+    }
+
+    /// Передача прав администратора vault другому кошельку.
+    pub fn transfer_admin(ctx: Context<SetVaultAdmin>, new_admin: Pubkey) -> Result<()> {
+        require_keys_neq!(new_admin, Pubkey::default(), VaultError::InvalidAdmin);
+        let vault = &mut ctx.accounts.vault_state;
+        let old_admin = vault.admin;
+        vault.admin = new_admin;
+        msg!("Admin transferred: {} -> {}", old_admin, new_admin);
+        emit!(VaultSnapshotEvent {
+            vault: vault.key(),
+            action: "transfer_admin".to_string(),
+            user: new_admin,
+            amount: 0,
+            total_tokens: vault.total_tokens,
+            total_shares: vault.total_shares,
+            timestamp: Clock::get()?.unix_timestamp,
+        });
+        Ok(())
+    }
+
+    /// Админ или стратег распределяет доходность в vault (с удержанием performance_fee_bps на fee_wallet).
     pub fn distribute_yield(ctx: Context<DistributeYield>, amount: u64) -> Result<()> {
         require!(amount > 0, VaultError::ZeroAmount);
         require!(!ctx.accounts.vault_state.in_market, VaultError::InMarket);
         require!(ctx.accounts.vault_state.total_shares > 0, VaultError::VaultEmpty);
+
+        let perf_fee = (amount as u128)
+            .checked_mul(ctx.accounts.vault_state.performance_fee_bps as u128)
+            .and_then(|v| v.checked_div(10_000))
+            .and_then(|v| u64::try_from(v).ok())
+            .ok_or(VaultError::MathOverflow)?;
+        let net_yield = amount.checked_sub(perf_fee).ok_or(VaultError::MathOverflow)?;
+        require!(net_yield > 0, VaultError::ZeroAmount);
+
+        if perf_fee > 0 {
+            require!(ctx.accounts.vault_state.fee_wallet != Pubkey::default(), VaultError::FeeWalletNotSet);
+            let fee_acc = ctx.accounts.fee_wallet.as_ref().ok_or(VaultError::FeeWalletNotSet)?;
+            require_keys_eq!(fee_acc.key(), ctx.accounts.vault_state.fee_wallet, VaultError::FeeWalletMismatch);
+            require_keys_eq!(fee_acc.mint, ctx.accounts.vault_state.token_mint, VaultError::WrongFeeToken);
+
+            // Если отправитель и fee_wallet — разные токен-аккаунты, переводим performance fee на fee_wallet
+            if ctx.accounts.admin_token_account.key() != fee_acc.key() {
+                token::transfer(
+                    CpiContext::new(
+                        ctx.accounts.token_program.to_account_info(),
+                        Transfer {
+                            from: ctx.accounts.admin_token_account.to_account_info(),
+                            to: fee_acc.to_account_info(),
+                            authority: ctx.accounts.admin.to_account_info(),
+                        },
+                    ),
+                    perf_fee,
+                )?;
+            }
+        }
 
         token::transfer(
             CpiContext::new(
@@ -234,21 +341,22 @@ pub mod simple_vault {
                     authority: ctx.accounts.admin.to_account_info(),
                 },
             ),
-            amount,
+            net_yield,
         )?;
 
         let vault = &mut ctx.accounts.vault_state;
-        vault.total_tokens = vault.total_tokens.checked_add(amount).ok_or(VaultError::MathOverflow)?;
+        vault.total_tokens = vault.total_tokens.checked_add(net_yield).ok_or(VaultError::MathOverflow)?;
+        vault.fees_collected_a = vault.fees_collected_a.checked_add(perf_fee).ok_or(VaultError::MathOverflow)?;
 
         msg!(
-            "Yield distributed: +{} tokens (total_tokens={}, total_shares={})",
-            amount, vault.total_tokens, vault.total_shares
+            "Yield distributed: +{} net (perf_fee={}, total_tokens={}, total_shares={})",
+            net_yield, perf_fee, vault.total_tokens, vault.total_shares
         );
         emit!(VaultSnapshotEvent {
             vault: vault.key(),
             action: "yield".to_string(),
             user: ctx.accounts.admin.key(),
-            amount,
+            amount: net_yield,
             total_tokens: vault.total_tokens,
             total_shares: vault.total_shares,
             timestamp: Clock::get()?.unix_timestamp,
@@ -336,6 +444,13 @@ fn execute_withdraw(ctx: Context<Withdraw>, shares_amount: u64) -> Result<()> {
 
     let vault = &ctx.accounts.vault_state;
     require!(vault.total_shares > 0, VaultError::VaultEmpty);
+
+    // Защита от входа перед Yield: Cooldown / Lockup после последнего депозита
+    if vault.withdraw_lockup_secs > 0 {
+        let now = Clock::get()?.unix_timestamp;
+        let elapsed = now.saturating_sub(ctx.accounts.user_card.last_deposit_ts);
+        require!(elapsed >= vault.withdraw_lockup_secs, VaultError::WithdrawLocked);
+    }
 
     // Сколько токенов положено за эти shares
     let tokens_out = (shares_amount as u128)
@@ -590,7 +705,7 @@ pub struct CloseUserCard<'info> {
 pub struct DistributeYield<'info> {
     #[account(
         mut,
-        has_one = admin @ VaultError::Unauthorized,
+        constraint = (admin.key() == vault_state.admin || admin.key() == vault_state.strategist) @ VaultError::Unauthorized,
         seeds = [b"vault", vault_state.token_mint.as_ref()],
         bump = vault_state.bump,
     )]
@@ -611,6 +726,10 @@ pub struct DistributeYield<'info> {
         token::authority = admin,
     )]
     pub admin_token_account: Account<'info, TokenAccount>,
+
+    /// Опциональный токен-аккаунт для получения Performance Fee (нужен, если performance_fee_bps > 0)
+    #[account(mut)]
+    pub fee_wallet: Option<Account<'info, TokenAccount>>,
 
     pub admin: Signer<'info>,
     pub token_program: Program<'info, Token>,
@@ -698,25 +817,30 @@ pub struct VaultState {
     pub min_deposit: u64,           // 8  — минимальный депозит для участия в пуле, default = 0
     pub fees_collected_a: u64,       // 8  — собрано комиссии в TOKEN_A (vault), default = 0
     pub fees_collected_b: u64,       // 8  — собрано комиссии в TOKEN_B (пул Raydium), default = 0
+    pub strategist: Pubkey,          // 32 — роль стратега (Raydium CLMM и yield), default = admin
+    pub withdraw_lockup_secs: i64,   // 8  — cooldown/lockup вывода после депозита (секунды), default = 0
+    pub performance_fee_bps: u16,    // 2  — комиссия с начисляемой прибыли (bps, max 5000 = 50%), default = 0
 }
 
 impl VaultState {
-    pub const LEN: usize = 8 + 32 + 32 + 32 + 32 + 8 + 8 + 1 + 32 + 32 + 32 + 1 + 2 + 32 + 1 + 8 + 8 + 8;
+    pub const LEN: usize =
+        8 + 32 + 32 + 32 + 32 + 8 + 8 + 1 + 32 + 32 + 32 + 1 + 2 + 32 + 1 + 8 + 8 + 8 + 32 + 8 + 2;
 }
 
 /// Карточка пользователя в vault.
 #[account]
 #[derive(Default)]
 pub struct UserCard {
-    pub vault: Pubkey, // 32 — к какому vault относится
-    pub owner: Pubkey, // 32 — владелец карточки
-    pub deposited: u64, // 8 — сколько токенов внёс пользователь
-    pub shares: u64,    // 8 — сколько shares у пользователя
-    pub bump: u8,      // 1
+    pub vault: Pubkey,        // 32 — к какому vault относится
+    pub owner: Pubkey,        // 32 — владелец карточки
+    pub deposited: u64,       // 8 — сколько токенов внёс пользователь
+    pub shares: u64,          // 8 — сколько shares у пользователя
+    pub bump: u8,             // 1
+    pub last_deposit_ts: i64, // 8 — unix timestamp последнего депозита (для withdraw lockup)
 }
 
 impl UserCard {
-    pub const LEN: usize = 8 + 32 + 32 + 8 + 8 + 1;
+    pub const LEN: usize = 8 + 32 + 32 + 8 + 8 + 1 + 8;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -773,6 +897,16 @@ pub enum VaultError {
     SharesRemaining,
     #[msg("Swap amount exceeds 50% of vault TOKEN_A balance")]
     SwapLimitExceeded,
+    #[msg("Withdrawal is locked: cooldown period after deposit has not elapsed")]
+    WithdrawLocked,
+    #[msg("Invalid lockup duration (must be between 0 and 30 days)")]
+    InvalidLockup,
+    #[msg("Invalid performance fee (must be <= 5000 bps / 50%)")]
+    InvalidPerformanceFee,
+    #[msg("New admin address cannot be default pubkey")]
+    InvalidAdmin,
+    #[msg("Strategist address cannot be default pubkey")]
+    InvalidStrategist,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -95,10 +95,7 @@ export type SimpleVault = {
         {
           "name": "admin",
           "writable": true,
-          "signer": true,
-          "relations": [
-            "vaultState"
-          ]
+          "signer": true
         },
         {
           "name": "tokenProgram",
@@ -137,10 +134,7 @@ export type SimpleVault = {
             "mut: при close_position админу возвращается рента, которую он платил в open_position"
           ],
           "writable": true,
-          "signer": true,
-          "relations": [
-            "vaultState"
-          ]
+          "signer": true
         },
         {
           "name": "vaultState",
@@ -341,10 +335,7 @@ export type SimpleVault = {
             "mut: при close_position админу возвращается рента, которую он платил в open_position"
           ],
           "writable": true,
-          "signer": true,
-          "relations": [
-            "vaultState"
-          ]
+          "signer": true
         },
         {
           "name": "vaultState",
@@ -704,7 +695,7 @@ export type SimpleVault = {
     {
       "name": "distributeYield",
       "docs": [
-        "Админ распределяет доходность в vault (увеличивает total_tokens без выпуска shares → цена 1 share растёт)."
+        "Админ или стратег распределяет доходность в vault (с удержанием performance_fee_bps на fee_wallet)."
       ],
       "discriminator": [
         233,
@@ -775,11 +766,16 @@ export type SimpleVault = {
           "writable": true
         },
         {
+          "name": "feeWallet",
+          "docs": [
+            "Опциональный токен-аккаунт для получения Performance Fee (нужен, если performance_fee_bps > 0)"
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
           "name": "admin",
-          "signer": true,
-          "relations": [
-            "vaultState"
-          ]
+          "signer": true
         },
         {
           "name": "tokenProgram",
@@ -815,10 +811,7 @@ export type SimpleVault = {
             "mut: при close_position админу возвращается рента, которую он платил в open_position"
           ],
           "writable": true,
-          "signer": true,
-          "relations": [
-            "vaultState"
-          ]
+          "signer": true
         },
         {
           "name": "vaultState",
@@ -1081,10 +1074,7 @@ export type SimpleVault = {
             "Админ платит ренту за NFT позиции и служебные аккаунты Raydium"
           ],
           "writable": true,
-          "signer": true,
-          "relations": [
-            "vaultState"
-          ]
+          "signer": true
         },
         {
           "name": "vaultState",
@@ -1332,6 +1322,60 @@ export type SimpleVault = {
       ]
     },
     {
+      "name": "setLockup",
+      "docs": [
+        "Админ задаёт задержку вывода после депозита (Cooldown / Lockup в секундах, защита от входа перед Yield)."
+      ],
+      "discriminator": [
+        44,
+        170,
+        189,
+        40,
+        128,
+        123,
+        252,
+        201
+      ],
+      "accounts": [
+        {
+          "name": "vaultState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault_state.token_mint",
+                "account": "vaultState"
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "vaultState"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "lockupSecs",
+          "type": "i64"
+        }
+      ]
+    },
+    {
       "name": "setMinDeposit",
       "docs": [
         "Админ меняет минимальный депозит"
@@ -1440,6 +1484,115 @@ export type SimpleVault = {
       ]
     },
     {
+      "name": "setPerformanceFee",
+      "docs": [
+        "Админ задаёт Performance Fee (комиссию с начисляемой прибыли в bps, максимум 5000 = 50%)."
+      ],
+      "discriminator": [
+        129,
+        89,
+        113,
+        1,
+        18,
+        68,
+        109,
+        22
+      ],
+      "accounts": [
+        {
+          "name": "vaultState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault_state.token_mint",
+                "account": "vaultState"
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "vaultState"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "performanceFeeBps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "setStrategist",
+      "docs": [
+        "Админ назначает отдельного стратега (strategist): он может управлять позициями Raydium и доходностью,",
+        "но не имеет прав менять fee_wallet, паузу, комиссии или администратора."
+      ],
+      "discriminator": [
+        185,
+        103,
+        1,
+        57,
+        12,
+        152,
+        49,
+        157
+      ],
+      "accounts": [
+        {
+          "name": "vaultState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault_state.token_mint",
+                "account": "vaultState"
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "vaultState"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "newStrategist",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "swap",
       "docs": [
         "Неделя 12. Админ обменивает токены vault через пул Raydium."
@@ -1457,10 +1610,7 @@ export type SimpleVault = {
       "accounts": [
         {
           "name": "admin",
-          "signer": true,
-          "relations": [
-            "vaultState"
-          ]
+          "signer": true
         },
         {
           "name": "vaultState",
@@ -1574,10 +1724,7 @@ export type SimpleVault = {
       "accounts": [
         {
           "name": "admin",
-          "signer": true,
-          "relations": [
-            "vaultState"
-          ]
+          "signer": true
         },
         {
           "name": "vaultState",
@@ -1610,6 +1757,60 @@ export type SimpleVault = {
         }
       ],
       "args": []
+    },
+    {
+      "name": "transferAdmin",
+      "docs": [
+        "Передача прав администратора vault другому кошельку."
+      ],
+      "discriminator": [
+        42,
+        242,
+        66,
+        106,
+        228,
+        10,
+        111,
+        156
+      ],
+      "accounts": [
+        {
+          "name": "vaultState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault_state.token_mint",
+                "account": "vaultState"
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "vaultState"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "newAdmin",
+          "type": "pubkey"
+        }
+      ]
     },
     {
       "name": "withdraw",
@@ -2132,6 +2333,31 @@ export type SimpleVault = {
       "code": 6023,
       "name": "swapLimitExceeded",
       "msg": "Swap amount exceeds 50% of vault TOKEN_A balance"
+    },
+    {
+      "code": 6024,
+      "name": "withdrawLocked",
+      "msg": "Withdrawal is locked: cooldown period after deposit has not elapsed"
+    },
+    {
+      "code": 6025,
+      "name": "invalidLockup",
+      "msg": "Invalid lockup duration (must be between 0 and 30 days)"
+    },
+    {
+      "code": 6026,
+      "name": "invalidPerformanceFee",
+      "msg": "Invalid performance fee (must be <= 5000 bps / 50%)"
+    },
+    {
+      "code": 6027,
+      "name": "invalidAdmin",
+      "msg": "New admin address cannot be default pubkey"
+    },
+    {
+      "code": 6028,
+      "name": "invalidStrategist",
+      "msg": "Strategist address cannot be default pubkey"
     }
   ],
   "types": [
@@ -2630,6 +2856,10 @@ export type SimpleVault = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "lastDepositTs",
+            "type": "i64"
           }
         ]
       }
@@ -2742,6 +2972,18 @@ export type SimpleVault = {
           {
             "name": "feesCollectedB",
             "type": "u64"
+          },
+          {
+            "name": "strategist",
+            "type": "pubkey"
+          },
+          {
+            "name": "withdrawLockupSecs",
+            "type": "i64"
+          },
+          {
+            "name": "performanceFeeBps",
+            "type": "u16"
           }
         ]
       }

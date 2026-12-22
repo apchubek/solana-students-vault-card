@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { PublicKey } from "@solana/web3.js";
 import { AnimatePresence, motion } from "framer-motion";
 import { ActionForm } from "./components/ActionForm";
 import { ActivityFeed } from "./components/ActivityFeed";
@@ -26,7 +27,11 @@ import {
   loadUser,
   loadVault,
   setDepositConfig,
+  setLockup,
   setPaused,
+  setPerformanceFee,
+  setStrategist,
+  transferAdmin,
   vaultPda,
   withdraw,
   withdrawAll,
@@ -85,10 +90,15 @@ export default function App() {
     setStatus({ id: ++toastIdRef.current, kind, text, sig });
   }, []);
 
-  // Поля формы администратора
+  // Поля формы администратора / стратега
   const [feeBpsInput, setFeeBpsInput] = useState("");
   const [minDepositInput, setMinDepositInput] = useState("");
+  const [lockupInput, setLockupInput] = useState("");
+  const [perfFeeInput, setPerfFeeInput] = useState("");
+  const [strategistInput, setStrategistInput] = useState("");
+  const [newAdminInput, setNewAdminInput] = useState("");
   const [yieldInput, setYieldInput] = useState("25");
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
   // Текущий кошелёк для асинхронного кода: замыкание могло запомнить уже старый
   const walletRef = useRef<BrowserWallet | null>(null);
@@ -164,7 +174,25 @@ export default function App() {
     if (!vault) return;
     setFeeBpsInput((prev) => (prev === "" ? String(vault.feeBps) : prev));
     setMinDepositInput((prev) => (prev === "" ? formatAmount(vault.minDeposit, vault.decimals) : prev));
+    setLockupInput((prev) => (prev === "" ? String(vault.withdrawLockupSecs) : prev));
+    setPerfFeeInput((prev) => (prev === "" ? String(vault.performanceFeeBps) : prev));
+    setStrategistInput((prev) => (prev === "" ? vault.strategist.toBase58() : prev));
   }, [vault]);
+
+  // Живой секундный таймер для обратного отсчёта Cooldown / Lockup на выводе
+  const hasActiveLockup = Boolean(
+    vault &&
+      vault.withdrawLockupSecs > 0 &&
+      user?.card &&
+      user.card.shares > 0n &&
+      user.card.lastDepositTs > 0
+  );
+  useEffect(() => {
+    if (!hasActiveLockup) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveLockup]);
 
   // Phantom: тихое подключение, смена аккаунта, отключение
   useEffect(() => {
@@ -257,7 +285,19 @@ export default function App() {
       ? "Vault на паузе: операции временно остановлены админом"
       : undefined;
 
+  const lockupRemaining =
+    vault && vault.withdrawLockupSecs > 0 && user?.card && user.card.lastDepositTs > 0
+      ? Math.max(0, user.card.lastDepositTs + vault.withdrawLockupSecs - nowSec)
+      : 0;
+
+  const withdrawBlockedReason =
+    blockedReason ??
+    (lockupRemaining > 0
+      ? `Вывод на Cooldown (Lockup): осталось ${lockupRemaining} сек.`
+      : undefined);
+
   const isAdmin = Boolean(wallet && vault && wallet.publicKey.equals(vault.admin));
+  const isStrategist = Boolean(wallet && vault && wallet.publicKey.equals(vault.strategist));
   const tabs: { id: Tab; label: string }[] = [
     { id: "dashboard", label: "Дашборд (Vault)" },
     { id: "analytics", label: `CLMM и История (${history.length})` },
@@ -440,6 +480,13 @@ export default function App() {
                       </dd>
                     </div>
                     <div>
+                      <dt>Perf. Fee / Lockup</dt>
+                      <dd>
+                        {(vault.performanceFeeBps / 100).toFixed(2)}% /{" "}
+                        {vault.withdrawLockupSecs > 0 ? `${vault.withdrawLockupSecs}с` : "выкл"}
+                      </dd>
+                    </div>
+                    <div>
                       <dt>Собрано комиссий (A / B)</dt>
                       <dd>
                         {formatAmount(vault.feesCollectedA, vault.decimals)} /{" "}
@@ -468,7 +515,9 @@ export default function App() {
                     <a href={EXPLORER("address", vaultPda.toBase58())} target="_blank" rel="noreferrer">
                       {short(vaultPda.toBase58())}
                     </a>{" "}
-                    · Пара Raydium: {vault.pairSet ? "настроена" : "не задана"}
+                    · Админ: <code>{short(vault.admin.toBase58())}</code> · Стратег:{" "}
+                    <code>{short(vault.strategist.toBase58())}</code> · Пара Raydium:{" "}
+                    {vault.pairSet ? "настроена" : "не задана"}
                   </p>
                 </>
               )}
@@ -662,7 +711,7 @@ export default function App() {
                           decimals={SHARE_DECIMALS}
                           max={user.shares}
                           busy={busy}
-                          blockedReason={blockedReason}
+                          blockedReason={withdrawBlockedReason}
                           submitLabel="Вывести"
                           previewOut={(s) => previewWithdraw(s, vault.totalTokens, vault.totalShares)}
                           formatOut={tokenFmt}
@@ -679,104 +728,212 @@ export default function App() {
             </section>
           )}
 
-          {tab === "dashboard" && vault && isAdmin && wallet && (
+          {tab === "dashboard" && vault && (isAdmin || isStrategist) && wallet && (
             <section className={`card ${spotlight === "admin" ? "spotlight-ring" : ""}`}>
               <div className="card-header-row">
-                <h2 style={{ marginBottom: 0 }}>Панель администратора</h2>
-                <div className="btn-group">
-                  <button
-                    type="button"
-                    className="ghost small-btn"
-                    disabled={busy}
-                    onClick={() => {
-                      setFeeBpsInput("100");
-                      setMinDepositInput("10");
-                      run("Включён режим: комиссия 1%, мин. 10.", () =>
-                        setDepositConfig(wallet, 100, parseAmount("10", vault.decimals), vault.isPaused)
-                      );
-                    }}
-                  >
-                    Пресет: 1% + мин. 10
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost small-btn"
-                    disabled={busy}
-                    onClick={() => {
-                      setFeeBpsInput("0");
-                      setMinDepositInput("0");
-                      run("Включён режим: без комиссии (0%).", () =>
-                        setDepositConfig(wallet, 0, 0n, vault.isPaused)
-                      );
-                    }}
-                  >
-                    Пресет: 0%
-                  </button>
-                </div>
+                <h2 style={{ marginBottom: 0 }}>
+                  {isAdmin ? "Панель администратора" : "Панель стратега"}
+                  <span className="pill">
+                    {isAdmin && isStrategist ? "Админ + Стратег" : isAdmin ? "Только Админ" : "Только Стратег"}
+                  </span>
+                </h2>
+                {isAdmin && (
+                  <div className="btn-group">
+                    <button
+                      type="button"
+                      className="ghost small-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        setFeeBpsInput("100");
+                        setMinDepositInput("10");
+                        run("Включён режим: комиссия 1%, мин. 10.", () =>
+                          setDepositConfig(wallet, 100, parseAmount("10", vault.decimals), vault.isPaused)
+                        );
+                      }}
+                    >
+                      Пресет: 1% + мин. 10
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost small-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        setFeeBpsInput("0");
+                        setMinDepositInput("0");
+                        run("Включён режим: без комиссии (0%).", () =>
+                          setDepositConfig(wallet, 0, 0n, vault.isPaused)
+                        );
+                      }}
+                    >
+                      Пресет: 0%
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="admin-grid">
-                <div className="field">
-                  <label htmlFor="fee-bps">Комиссия (bps, 100 = 1%)</label>
-                  <input
-                    id="fee-bps"
-                    inputMode="numeric"
-                    value={feeBpsInput}
-                    onChange={(e) => setFeeBpsInput(e.target.value)}
-                    disabled={busy}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="min-dep">Мин. депозит ({TOKEN_SYMBOL})</label>
-                  <input
-                    id="min-dep"
-                    inputMode="decimal"
-                    value={minDepositInput}
-                    onChange={(e) => setMinDepositInput(e.target.value)}
-                    disabled={busy}
-                  />
-                </div>
-              </div>
-              <div className="btn-group">
-                <button
-                  disabled={busy}
-                  onClick={() => {
-                    const bps = Number(feeBpsInput);
-                    if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) {
-                      pushToast("error", "Комиссия должна быть целым числом от 0 до 10000 bps.");
-                      return;
-                    }
-                    let minDep: bigint;
-                    try {
-                      minDep = minDepositInput.trim() ? parseAmount(minDepositInput, vault.decimals) : 0n;
-                    } catch (e: any) {
-                      pushToast("error", e.message);
-                      return;
-                    }
-                    run("Настройки депозита обновлены.", () =>
-                      setDepositConfig(wallet, bps, minDep, vault.isPaused)
-                    );
-                  }}
-                >
-                  Сохранить настройки
-                </button>
-                <button
-                  className="ghost"
-                  disabled={busy}
-                  onClick={() =>
-                    run(vault.isPaused ? "Vault снят с паузы." : "Vault поставлен на паузу.", () =>
-                      setPaused(wallet, !vault.isPaused)
-                    )
-                  }
-                >
-                  {vault.isPaused ? "Снять с паузы" : "Поставить на паузу"}
-                </button>
-              </div>
+
+              {isAdmin && (
+                <>
+                  <div className="admin-grid">
+                    <div className="field">
+                      <label htmlFor="fee-bps">Комиссия депозита (bps, 100 = 1%)</label>
+                      <input
+                        id="fee-bps"
+                        inputMode="numeric"
+                        value={feeBpsInput}
+                        onChange={(e) => setFeeBpsInput(e.target.value)}
+                        disabled={busy}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="min-dep">Мин. депозит ({TOKEN_SYMBOL})</label>
+                      <input
+                        id="min-dep"
+                        inputMode="decimal"
+                        value={minDepositInput}
+                        onChange={(e) => setMinDepositInput(e.target.value)}
+                        disabled={busy}
+                      />
+                    </div>
+                  </div>
+                  <div className="btn-group">
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        const bps = Number(feeBpsInput);
+                        if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) {
+                          pushToast("error", "Комиссия должна быть целым числом от 0 до 10000 bps.");
+                          return;
+                        }
+                        let minDep: bigint;
+                        try {
+                          minDep = minDepositInput.trim() ? parseAmount(minDepositInput, vault.decimals) : 0n;
+                        } catch (e: any) {
+                          pushToast("error", e.message);
+                          return;
+                        }
+                        run("Настройки депозита обновлены.", () =>
+                          setDepositConfig(wallet, bps, minDep, vault.isPaused)
+                        );
+                      }}
+                    >
+                      Сохранить настройки
+                    </button>
+                    <button
+                      className="ghost"
+                      disabled={busy}
+                      onClick={() =>
+                        run(vault.isPaused ? "Vault снят с паузы." : "Vault поставлен на паузу.", () =>
+                          setPaused(wallet, !vault.isPaused)
+                        )
+                      }
+                    >
+                      {vault.isPaused ? "Снять с паузы" : "Поставить на паузу"}
+                    </button>
+                  </div>
+
+                  <hr className="divider" />
+                  <h3>Защита от входа перед Yield (Lockup) и Performance Fee</h3>
+                  <p className="muted small" style={{ marginBottom: 10 }}>
+                    Cooldown запрещает вывод сразу после депозита (защита от перехвата чужой доходности), а Performance Fee
+                    удерживает долю с начисляемой прибыли на <code>fee_wallet</code>.
+                  </p>
+                  <div className="admin-grid">
+                    <div className="field">
+                      <label htmlFor="lockup-secs">Cooldown / Lockup (секунды)</label>
+                      <div className="row">
+                        <input
+                          id="lockup-secs"
+                          inputMode="numeric"
+                          value={lockupInput}
+                          onChange={(e) => setLockupInput(e.target.value)}
+                          disabled={busy}
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const secs = Number(lockupInput);
+                            if (!Number.isInteger(secs) || secs < 0 || secs > 30 * 86_400) {
+                              pushToast("error", "Lockup должен быть целым числом от 0 до 2592000 сек.");
+                              return;
+                            }
+                            run(`Установлен Cooldown: ${secs} сек.`, () => setLockup(wallet, secs));
+                          }}
+                        >
+                          Задать
+                        </button>
+                      </div>
+                      <div className="btn-group" style={{ marginTop: 6 }}>
+                        {[0, 60, 300].map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            className="chip-btn"
+                            disabled={busy}
+                            onClick={() => setLockupInput(String(s))}
+                          >
+                            {s === 0 ? "Выкл (0с)" : `${s} сек`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="perf-fee">Performance Fee (bps, 1000 = 10%, макс 5000)</label>
+                      <div className="row">
+                        <input
+                          id="perf-fee"
+                          inputMode="numeric"
+                          value={perfFeeInput}
+                          onChange={(e) => setPerfFeeInput(e.target.value)}
+                          disabled={busy}
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const bps = Number(perfFeeInput);
+                            if (!Number.isInteger(bps) || bps < 0 || bps > 5_000) {
+                              pushToast("error", "Performance Fee должна быть от 0 до 5000 bps (50%).");
+                              return;
+                            }
+                            run(`Performance Fee обновлена: ${(bps / 100).toFixed(2)}%.`, () =>
+                              setPerformanceFee(wallet, bps)
+                            );
+                          }}
+                        >
+                          Задать
+                        </button>
+                      </div>
+                      <div className="btn-group" style={{ marginTop: 6 }}>
+                        {[0, 1000, 2000].map((bps) => (
+                          <button
+                            key={bps}
+                            type="button"
+                            className="chip-btn"
+                            disabled={busy}
+                            onClick={() => setPerfFeeInput(String(bps))}
+                          >
+                            {bps / 100}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
 
               <hr className="divider" />
               <h3>Начислить доходность в vault (distribute_yield)</h3>
               <p className="muted small" style={{ marginBottom: 10 }}>
-                Переводит {TOKEN_SYMBOL} от админа в сейф без выпуска новых shares — цена 1 share сразу растёт, и держатели
-                получают прибыль пропорционально доле.
+                Доступно админу и стратегу. Переводит {TOKEN_SYMBOL} в сейф без выпуска новых shares — цена 1 share сразу
+                растёт.
+                {vault.performanceFeeBps > 0 && (
+                  <>
+                    {" "}Активна Performance Fee <strong>{(vault.performanceFeeBps / 100).toFixed(2)}%</strong> (удержится на{" "}
+                    <code>fee_wallet</code>).
+                  </>
+                )}
               </p>
               <div className="row" style={{ marginBottom: 8 }}>
                 <input
@@ -813,7 +970,9 @@ export default function App() {
                       pushToast("error", "Сумма доходности должна быть больше нуля.");
                       return;
                     }
-                    run(`Начислена доходность +${tokenFmt(amt)}.`, () => distributeYield(wallet, amt));
+                    run(`Начислена доходность +${tokenFmt(amt)}.`, () =>
+                      distributeYield(wallet, amt, vault.feeWallet)
+                    );
                   }}
                 >
                   Начислить
@@ -821,6 +980,85 @@ export default function App() {
               </div>
               {vault.totalShares === 0n && (
                 <p className="muted small">Сначала пользователь должен сделать первый депозит (total_shares &gt; 0).</p>
+              )}
+
+              {isAdmin && (
+                <>
+                  <hr className="divider" />
+                  <h3>Разделение ролей (Strategist) и смена администратора</h3>
+                  <p className="muted small" style={{ marginBottom: 10 }}>
+                    <strong>Strategist</strong> может крутить позиции Raydium и вызывать <code>distribute_yield</code>, но не
+                    имеет прав менять <code>fee_wallet</code>, паузу, комиссии или админа.
+                  </p>
+                  <div className="admin-grid">
+                    <div className="field">
+                      <label htmlFor="strategist-addr">Назначить стратега (set_strategist)</label>
+                      <div className="row">
+                        <input
+                          id="strategist-addr"
+                          placeholder="Pubkey стратега"
+                          value={strategistInput}
+                          onChange={(e) => setStrategistInput(e.target.value)}
+                          disabled={busy}
+                        />
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={busy || !strategistInput.trim()}
+                          onClick={() => {
+                            let pk: PublicKey;
+                            try {
+                              pk = new PublicKey(strategistInput.trim());
+                            } catch {
+                              pushToast("error", "Некорректный Solana-адрес стратега.");
+                              return;
+                            }
+                            run(`Стратег обновлён: ${short(pk.toBase58())}.`, () => setStrategist(wallet, pk));
+                          }}
+                        >
+                          Назначить
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="new-admin-addr">Передать права админа (transfer_admin)</label>
+                      <div className="row">
+                        <input
+                          id="new-admin-addr"
+                          placeholder="Pubkey нового админа"
+                          value={newAdminInput}
+                          onChange={(e) => setNewAdminInput(e.target.value)}
+                          disabled={busy}
+                        />
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={busy || !newAdminInput.trim()}
+                          onClick={() => {
+                            let pk: PublicKey;
+                            try {
+                              pk = new PublicKey(newAdminInput.trim());
+                            } catch {
+                              pushToast("error", "Некорректный Solana-адрес нового админа.");
+                              return;
+                            }
+                            if (!window.confirm(`Передать права администратора адресу ${pk.toBase58()}? Вы потеряете доступ к панели админа.`)) {
+                              return;
+                            }
+                            run(`Права админа переданы: ${short(pk.toBase58())}.`, () =>
+                              transferAdmin(wallet, pk)
+                            ).then((ok) => {
+                              if (ok) setNewAdminInput("");
+                            });
+                          }}
+                        >
+                          Передать
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </>
               )}
             </section>
           )}
@@ -881,7 +1119,9 @@ export default function App() {
             await run("Карточка закрыта, рента SOL возвращена.", () => closeCard(wallet));
           } else if (cmd.type === "propose_yield") {
             const raw = parseAmount(String(cmd.amount), vault.decimals);
-            await run(`Начислена доходность +${tokenFmt(raw)}.`, () => distributeYield(wallet, raw));
+            await run(`Начислена доходность +${tokenFmt(raw)}.`, () =>
+              distributeYield(wallet, raw, vault.feeWallet)
+            );
           }
         }}
       />
