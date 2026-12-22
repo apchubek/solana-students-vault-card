@@ -155,22 +155,23 @@ export function buildChartSeries(items: VaultHistoryItem[], mode: "price" | "tvl
   return out;
 }
 
-/** Загружает историю транзакций vault из devnet и декодирует события. */
+const txCache = new Map<string, VaultHistoryItem | null>();
+
+/** Загружает историю транзакций vault из devnet и декодирует события (с кэшем по signature). */
 export async function loadVaultHistory(decimals: number, limit = 25): Promise<VaultHistoryItem[]> {
   const sigs = await connection.getSignaturesForAddress(vaultPda, { limit });
   const okSigs = sigs.filter((s) => s.err === null);
   if (okSigs.length === 0) return [];
 
-  const txs = await connection.getTransactions(
-    okSigs.map((s) => s.signature),
-    { maxSupportedTransactionVersion: 0, commitment: "confirmed" }
-  );
-
   const expectedVault = vaultPda.toBase58();
-  const items: VaultHistoryItem[] = [];
-  for (let i = 0; i < okSigs.length; i++) {
-    const sigInfo = okSigs[i];
-    const tx = txs[i];
+  const missing = okSigs.filter((s) => !txCache.has(`${expectedVault}:${s.signature}`));
+
+  // getTransaction (в отличие от batch getTransactions) в @solana/web3.js сам делает retry при 429
+  for (const sigInfo of missing) {
+    const tx = await connection.getTransaction(sigInfo.signature, {
+      maxSupportedTransactionVersion: 0,
+      commitment: "confirmed",
+    });
     const blockTime = tx?.blockTime ?? sigInfo.blockTime ?? Math.floor(Date.now() / 1000);
     const parsed = parseLogsToHistoryItem(
       tx?.meta?.logMessages,
@@ -179,7 +180,13 @@ export async function loadVaultHistory(decimals: number, limit = 25): Promise<Va
       decimals,
       expectedVault
     );
-    if (parsed) items.push(parsed);
+    txCache.set(`${expectedVault}:${sigInfo.signature}`, parsed);
+  }
+
+  const items: VaultHistoryItem[] = [];
+  for (const sigInfo of okSigs) {
+    const item = txCache.get(`${expectedVault}:${sigInfo.signature}`);
+    if (item) items.push(item);
   }
   return items.sort((a, b) => b.timestamp - a.timestamp);
 }
