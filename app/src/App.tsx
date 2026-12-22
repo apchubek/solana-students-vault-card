@@ -14,6 +14,7 @@ import { EXPLORER, TOKEN_MINT, TOKEN_SYMBOL } from "./config";
 import { formatAmount, parseAmount } from "./lib/amount";
 import type { CopilotCommand } from "./lib/copilot";
 import { describeError } from "./lib/errors";
+import { checkFaucetAvailable, requestDevFaucet } from "./lib/faucet";
 import { loadVaultHistory, type VaultHistoryItem } from "./lib/history";
 import { calcUserPosition, previewShares, previewWithdraw, type SimulationInput } from "./lib/math";
 import {
@@ -37,6 +38,7 @@ import {
   hasInjectedWallet,
   onInjectedEvent,
   type BrowserWallet,
+  type DevWalletProfile,
 } from "./lib/wallet";
 
 const SHARE_DECIMALS = 6; // share_mint в контракте: mint::decimals = 6
@@ -61,6 +63,8 @@ export default function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [faucetAvailable, setFaucetAvailable] = useState(false);
+  const [devMenuOpen, setDevMenuOpen] = useState(false);
   const [status, setStatus] = useState<ToastStatus | null>(null);
   const toastIdRef = useRef(0);
 
@@ -120,6 +124,10 @@ export default function App() {
     return () => clearInterval(timer);
   }, [wallet, refresh]);
 
+  useEffect(() => {
+    checkFaucetAvailable().then(setFaucetAvailable);
+  }, []);
+
   // Автоматически скрываем успешные toast-уведомления через 7 секунд
   useEffect(() => {
     if (!status || status.kind !== "ok") return;
@@ -156,13 +164,33 @@ export default function App() {
     };
   }, []);
 
-  async function connect(kind: "injected" | "dev") {
+  async function connect(kind: "injected" | "dev", profile: DevWalletProfile = "alice") {
     userChoseWallet.current = true;
+    setDevMenuOpen(false);
     setStatus(null);
     try {
-      setWallet(import.meta.env.DEV && kind === "dev" ? devWallet() : await connectInjected());
+      setWallet(import.meta.env.DEV && kind === "dev" ? devWallet(profile) : await connectInjected());
     } catch (e) {
       pushToast("error", describeError(e));
+    }
+  }
+
+  async function requestTokens() {
+    if (!wallet || busy) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const res = await requestDevFaucet(wallet.publicKey.toBase58(), 1000);
+      pushToast(
+        "ok",
+        `Получено +${res.amount} ${res.tokenSymbol}${res.solSent ? " и +0.02 SOL" : ""}.`,
+        res.signature
+      );
+      await refresh();
+    } catch (e) {
+      pushToast("error", describeError(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -227,13 +255,68 @@ export default function App() {
             <>
               <button onClick={() => connect("injected")}>Подключить Phantom</button>
               {import.meta.env.DEV && (
-                <button className="ghost" onClick={() => connect("dev")}>
-                  Тестовый кошелёк
-                </button>
+                <div className="dev-dropdown">
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => setDevMenuOpen((v) => !v)}
+                    aria-expanded={devMenuOpen}
+                  >
+                    Тестовый кошелёк ▾
+                  </button>
+                  {devMenuOpen && (
+                    <div className="dev-menu" role="menu">
+                      <button type="button" className="dev-menu-item" onClick={() => connect("dev", "alice")}>
+                        Алиса (Dev)
+                      </button>
+                      <button type="button" className="dev-menu-item" onClick={() => connect("dev", "bob")}>
+                        Боб (Dev)
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </>
           ) : (
             <>
+              {import.meta.env.DEV && (
+                <div className="dev-dropdown">
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={busy}
+                    onClick={() => setDevMenuOpen((v) => !v)}
+                    aria-expanded={devMenuOpen}
+                  >
+                    Сменить (Алиса / Боб) ▾
+                  </button>
+                  {devMenuOpen && (
+                    <div className="dev-menu" role="menu">
+                      <button
+                        type="button"
+                        className={`dev-menu-item ${wallet.kind === "dev" && wallet.profile === "alice" ? "active" : ""}`}
+                        onClick={() => connect("dev", "alice")}
+                      >
+                        Алиса (Dev)
+                      </button>
+                      <button
+                        type="button"
+                        className={`dev-menu-item ${wallet.kind === "dev" && wallet.profile === "bob" ? "active" : ""}`}
+                        onClick={() => connect("dev", "bob")}
+                      >
+                        Боб (Dev)
+                      </button>
+                      <button
+                        type="button"
+                        className={`dev-menu-item ${wallet.kind === "injected" ? "active" : ""}`}
+                        onClick={() => connect("injected")}
+                      >
+                        Phantom
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
               <button className="ghost" onClick={refresh} disabled={busy}>
                 Обновить
               </button>
@@ -392,7 +475,19 @@ export default function App() {
 
           {tab === "dashboard" && vault && (
             <section className={`card ${spotlight === "account" ? "spotlight-ring" : ""}`}>
-              <h2>Мой счёт</h2>
+              <div className="card-header-row" style={{ marginBottom: 12 }}>
+                <h2 style={{ marginBottom: 0 }}>Мой счёт</h2>
+                {wallet && faucetAvailable && (
+                  <button
+                    type="button"
+                    className="ghost small-btn faucet-btn"
+                    disabled={busy}
+                    onClick={requestTokens}
+                  >
+                    {busy ? "Ждём devnet…" : `Получить 1000 ${TOKEN_SYMBOL}`}
+                  </button>
+                )}
+              </div>
               {!wallet && <p className="muted">Подключите кошелёк, чтобы управлять карточкой, вносить и выводить токены.</p>}
               {wallet && !user && (
                 <div className="stats" aria-busy="true">
@@ -457,11 +552,23 @@ export default function App() {
                   </dl>
 
                   {(user.sol < MIN_SOL || user.tokens === 0n) && (
-                    <p className="note">
-                      Нужны тестовые SOL и {TOKEN_SYMBOL}. Выполните в корне проекта:
-                      <br />
-                      <code>yarn faucet {wallet.publicKey.toBase58()}</code>
-                    </p>
+                    <div className="note faucet-note">
+                      <div>
+                        Нужны тестовые SOL и {TOKEN_SYMBOL}.
+                        {!faucetAvailable && (
+                          <>
+                            {" "}Выполните в корне проекта:
+                            <br />
+                            <code>yarn faucet {wallet.publicKey.toBase58()}</code>
+                          </>
+                        )}
+                      </div>
+                      {faucetAvailable && (
+                        <button type="button" className="small-btn" disabled={busy} onClick={requestTokens}>
+                          {busy ? "Выдаём…" : `Получить 1000 ${TOKEN_SYMBOL} (+0.02 SOL)`}
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   {!user.card ? (
