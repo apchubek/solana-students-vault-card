@@ -8,9 +8,10 @@ interface Props {
   loading: boolean;
   currentPrice: number;
   currentTvl: number;
+  theme: "light" | "dark";
 }
 
-export function VaultChart({ items, loading, currentPrice, currentTvl }: Props) {
+export function VaultChart({ items, loading, currentPrice, currentTvl, theme }: Props) {
   const [mode, setMode] = useState<"price" | "tvl">("price");
   const containerRef = useRef<HTMLDivElement | null>(null);
   const seriesRef = useRef<ISeriesApi<"Area"> | null>(null);
@@ -21,7 +22,7 @@ export function VaultChart({ items, loading, currentPrice, currentTvl }: Props) 
     const el = containerRef.current;
     if (!el) return;
 
-    const isDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+    const isDark = theme === "dark";
     const textColor = isDark ? "#9aa1ad" : "#5d6470";
     const gridColor = isDark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)";
     const accent = isDark ? "#8c74ff" : "#5b3fd6";
@@ -78,7 +79,7 @@ export function VaultChart({ items, loading, currentPrice, currentTvl }: Props) 
       seriesRef.current = null;
       chart.remove();
     };
-  }, [data, mode]);
+  }, [data, mode, theme]);
 
   const headline =
     mode === "price" ? `${currentPrice.toFixed(4)} ${TOKEN_SYMBOL}` : `${currentTvl.toFixed(2)} ${TOKEN_SYMBOL}`;

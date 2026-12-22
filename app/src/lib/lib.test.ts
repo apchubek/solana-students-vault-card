@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { formatAmount, parseAmount } from "./amount";
 import { anchorErrorName, describeError } from "./errors";
-import { calcUserPosition, previewShares, previewWithdraw, simulateVaultScenario, tickToPrice } from "./math";
+import {
+  calcUserPosition,
+  forecastDepositYield,
+  previewShares,
+  previewWithdraw,
+  simulateVaultScenario,
+  tickToPrice,
+} from "./math";
 
 describe("parseAmount / formatAmount", () => {
   it("парсит целые и дробные числа", () => {
@@ -132,6 +139,17 @@ describe("calcUserPosition & tickToPrice", () => {
     expect(sim.bobSharePct).toBeCloseTo(66.67, 1);
     expect(sim.aliceOut).toBeCloseTo(118.8, 2);
     expect(sim.bobOut).toBeCloseTo(237.6, 2);
+  });
+
+  it("forecastDepositYield считает прогноз стоимости, комиссию и ROI", () => {
+    const res = forecastDepositYield(100, 15, 100, 1.25); // 100 токенов, +15%, комиссия 1%, цена share 1.25
+    expect(res.feeTokens).toBeCloseTo(1, 4);
+    expect(res.netDeposit).toBeCloseTo(99, 4);
+    expect(res.estimatedShares).toBeCloseTo(79.2, 4);
+    expect(res.projectedValue).toBeCloseTo(113.85, 4);
+    expect(res.netProfit).toBeCloseTo(13.85, 4);
+    expect(res.effectiveRoiPct).toBeCloseTo(13.85, 2);
+    expect(res.projectedSharePrice).toBeCloseTo(1.4375, 4);
   });
 });
 

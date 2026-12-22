@@ -110,6 +110,14 @@ ${userSummary}
 - {"type":"set_simulator","params":{"aliceDeposit":100,"bobDeposit":200,"feePct":1,"yieldPct":40}}`;
 }
 
+/** Скрывает полные и незавершённые ```action блоки во время потокового вывода ответа. */
+export function stripStreamingActionBlocks(raw: string): string {
+  const withoutComplete = raw.replace(/```action\s*[\s\S]*?```/gi, "");
+  const partialIdx = withoutComplete.search(/```(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?[\s\S]*$/i);
+  const visible = partialIdx >= 0 ? withoutComplete.slice(0, partialIdx) : withoutComplete;
+  return visible.trimEnd();
+}
+
 /** Вырезает ```action ... ``` блоки из ответа LLM и возвращает чистый текст + команды. */
 export function parseCopilotReply(raw: string): { text: string; commands: CopilotCommand[] } {
   const commands: CopilotCommand[] = [];
@@ -128,6 +136,79 @@ export function parseCopilotReply(raw: string): { text: string; commands: Copilo
     .trim();
 
   return { text: cleanText || "Готово! Выбери действие ниже.", commands };
+}
+
+export interface TourStep {
+  id: string;
+  title: string;
+  tab: "dashboard" | "analytics" | "learn";
+  spotlight?: "vault" | "chart" | "account" | "admin";
+  commentary: string;
+  commands?: CopilotCommand[];
+}
+
+/** Генерирует сценарий интерактивной авто-экскурсии по проекту с живыми цифрами из devnet. */
+export function buildTourSteps(ctx: CopilotContext): TourStep[] {
+  const v = ctx.vault;
+  const dec = v?.decimals ?? 6;
+  const tvl = v ? formatAmount(v.totalTokens, dec) : "0";
+  const shares = v ? formatAmount(v.totalShares, 6) : "0";
+  const sharePrice = v && v.totalShares > 0n ? (Number(v.totalTokens) / Number(v.totalShares)).toFixed(4) : "1.0000";
+  const feePct = v ? (v.feeBps / 100).toFixed(2) : "0.00";
+
+  const steps: TourStep[] = [
+    {
+      id: "vault",
+      title: "Состояние Vault",
+      tab: "dashboard",
+      spotlight: "vault",
+      commentary: `Шаг 1 — **Состояние Vault** на Solana Devnet. Сейчас в сейфе **${tvl} ${TOKEN_SYMBOL}** (TVL), выпущено **${shares} shares**, а цена 1 share = **${sharePrice} ${TOKEN_SYMBOL}**. Комиссия депозита: **${feePct}%**.`,
+    },
+    {
+      id: "chart",
+      title: "График цены Share и TVL",
+      tab: "dashboard",
+      spotlight: "chart",
+      commentary: `Шаг 2 — **TradingView график**. Он строится из реальных on-chain событий \`VaultSnapshotEvent\` в devnet. При каждом депозите, выводе или начислении доходности на графике появляется новая точка цены share и TVL.`,
+    },
+    {
+      id: "account",
+      title: "Мой счёт и UserCard PDA",
+      tab: "dashboard",
+      spotlight: "account",
+      commentary: ctx.walletAddress
+        ? `Шаг 3 — **Личный счёт**. Для каждого пользователя контракт создаёт отдельный PDA-аккаунт \`UserCard\`, считает долю в пуле и живой PnL. После полного вывода карточку можно закрыть и вернуть ~0.001 SOL ренты.`
+        : `Шаг 3 — **Личный счёт**. Подключите Phantom или тестовый кошелёк (Алиса / Боб), чтобы создать \`UserCard\` PDA, получить тестовые токены и протестировать депозит и вывод.`,
+    },
+  ];
+
+  if (ctx.isAdmin) {
+    steps.push({
+      id: "admin",
+      title: "Панель администратора",
+      tab: "dashboard",
+      spotlight: "admin",
+      commentary: `Шаг 4 — **Панель администратора**. Доступна только создателю vault: здесь можно менять комиссию (\`fee_bps\`), минимальный депозит, ставить сейф на паузу и начислять доходность через \`distribute_yield\`, поднимая цену 1 share.`,
+    });
+  }
+
+  steps.push(
+    {
+      id: "analytics",
+      title: "Raydium CLMM и История",
+      tab: "analytics",
+      commentary: `Шаг ${steps.length + 1} — **Raydium CLMM и История**. Сверху показан ценовой диапазон концентрированной ликвидности (недели 12–13, CPI в Raydium с лимитом свопа 50%), а ниже — фильтруемая лента devnet-транзакций с экспортом в CSV.`,
+    },
+    {
+      id: "learn",
+      title: "Обучение и Симулятор",
+      tab: "learn",
+      commentary: `Шаг ${steps.length + 2} — **Обучение, Симулятор и PDA-инспектор**. Здесь можно покрутить слайдеры доходности для Алисы и Боба, чтобы наглядно показать на защите, как растут shares и почему доли остаются честными.`,
+      commands: [{ type: "set_simulator", params: { aliceDeposit: 100, bobDeposit: 200, feePct: 1, yieldPct: 25 } }],
+    }
+  );
+
+  return steps;
 }
 
 /** Локальный интеллектуальный режим (работает мгновенно, если DEEPSEEK_API_KEY ещё не задан в .env). */
@@ -271,6 +352,119 @@ export function localSmartFallback(prompt: string, ctx: CopilotContext): { text:
     text: `Я AI-куратор **Simple Vault** (локальный режим — для DeepSeek API укажите \`DEEPSEEK_API_KEY\` в \`app/.env.local\`). Я могу:\n• Объяснить цену share (\`${sharePrice.toFixed(4)} ${TOKEN_SYMBOL}\`) и ваш PnL\n• Предложить депозит (*«внеси 50»*) или вывод (*«выведи всё»*)\n• Открыть симулятор (*«симулятор +50%»*) или подсветить нужный блок.`,
     commands: [{ type: "navigate", tab: "learn" }],
   };
+}
+
+/** Плавно «допечатывает» локальный текст по словам (используется для local fallback и авто-экскурсии). */
+export async function streamLocalText(
+  fullText: string,
+  onChunk: (visibleText: string) => void,
+  signal?: AbortSignal,
+  delayMs = 18
+): Promise<void> {
+  const tokens = fullText.split(/(\s+)/);
+  let acc = "";
+  for (let i = 0; i < tokens.length; i++) {
+    if (signal?.aborted) return;
+    acc += tokens[i];
+    if (tokens[i].trim().length > 0 || i === tokens.length - 1) {
+      onChunk(acc);
+      if (delayMs > 0 && i < tokens.length - 1) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+}
+
+/** Потоковый запрос к DeepSeek через серверный прокси /api/copilot (с fallback на локальный режим). */
+export async function askCopilotStream(
+  historyMessages: CopilotMessage[],
+  userPrompt: string,
+  ctx: CopilotContext,
+  onChunk: (visibleText: string) => void,
+  signal?: AbortSignal
+): Promise<{ text: string; commands: CopilotCommand[]; source: "deepseek" | "local" }> {
+  const systemPrompt = buildVaultSystemPrompt(ctx);
+  const recent = historyMessages.slice(-8).map((m) => ({ role: m.role, content: m.text }));
+
+  try {
+    const res = await fetch("/api/copilot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        systemPrompt,
+        stream: true,
+        messages: [...recent, { role: "user", content: userPrompt }],
+      }),
+    });
+
+    if (res.status === 503 || res.status === 404) {
+      const local = localSmartFallback(userPrompt, ctx);
+      await streamLocalText(local.text, onChunk, signal);
+      return { ...local, source: "local" };
+    }
+
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error || `DeepSeek proxy error (${res.status})`);
+    }
+
+    if (contentType.includes("text/event-stream") && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let fullRaw = "";
+
+      while (true) {
+        if (signal?.aborted) {
+          reader.cancel().catch(() => {});
+          break;
+        }
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const parsed = JSON.parse(payload);
+            if (typeof parsed?.delta === "string") {
+              fullRaw += parsed.delta;
+              onChunk(stripStreamingActionBlocks(fullRaw));
+            }
+          } catch {
+            // игнорируем повреждённый чанк
+          }
+        }
+      }
+
+      const finalReply = parseCopilotReply(fullRaw);
+      onChunk(finalReply.text);
+      return { ...finalReply, source: "deepseek" };
+    }
+
+    // Непотоковый JSON fallback
+    const json = await res.json();
+    const parsed = parseCopilotReply(String(json.text ?? ""));
+    await streamLocalText(parsed.text, onChunk, signal, 10);
+    return { ...parsed, source: "deepseek" };
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      return { text: "", commands: [], source: "local" };
+    }
+    if (err instanceof TypeError) {
+      const local = localSmartFallback(userPrompt, ctx);
+      await streamLocalText(local.text, onChunk, signal);
+      return { ...local, source: "local" };
+    }
+    throw err;
+  }
 }
 
 /** Отправляет запрос на серверный прокси /api/copilot (ключ DeepSeek хранится только в .env). */

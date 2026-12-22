@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { PublicKey } from "@solana/web3.js";
-import { buildVaultSystemPrompt, localSmartFallback, parseCopilotReply, type CopilotContext } from "./copilot";
+import {
+  buildTourSteps,
+  buildVaultSystemPrompt,
+  localSmartFallback,
+  parseCopilotReply,
+  stripStreamingActionBlocks,
+  type CopilotContext,
+} from "./copilot";
 
 const mockCtx: CopilotContext = {
   vault: {
@@ -66,6 +73,26 @@ describe("localSmartFallback", () => {
   it("объясняет PnL подключённого пользователя", () => {
     const res = localSmartFallback("объясни мой pnl", mockCtx);
     expect(res.text).toContain("22.52%");
+  });
+});
+
+describe("stripStreamingActionBlocks & buildTourSteps", () => {
+  it("скрывает незавершённый ```action блок во время стриминга", () => {
+    expect(stripStreamingActionBlocks("Привет! Вносим:\n```action\n{\"type\":\"propose")).toBe("Привет! Вносим:");
+    expect(stripStreamingActionBlocks("Готово\n```act")).toBe("Готово");
+    expect(stripStreamingActionBlocks("Обычный текст без команд")).toBe("Обычный текст без команд");
+  });
+
+  it("строит 5 шагов тура для обычного пользователя и 6 для админа", () => {
+    const userTour = buildTourSteps(mockCtx);
+    expect(userTour).toHaveLength(5);
+    expect(userTour[0].spotlight).toBe("vault");
+    expect(userTour[0].commentary).toContain("136");
+    expect(userTour[0].commentary).toContain("1.2252");
+
+    const adminTour = buildTourSteps({ ...mockCtx, isAdmin: true });
+    expect(adminTour).toHaveLength(6);
+    expect(adminTour.some((s) => s.spotlight === "admin")).toBe(true);
   });
 });
 
