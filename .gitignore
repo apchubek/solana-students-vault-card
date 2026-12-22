@@ -8,6 +8,9 @@ yarn-error.log
 # Anchor
 .anchor/
 app/dist/
+.env
+.env*.local
+app/.env
 app/.env*.local
 # Скомпилированный бинарник (большой, генерируется через anchor build)
 target/deploy/*.so

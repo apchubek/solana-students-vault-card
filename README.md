@@ -116,7 +116,7 @@
 - Управление карточкой (`create_user_card`, `close_user_card` с возвратом SOL-ренты), депозит и вывод (`withdraw` / `withdraw_all`) с точным предпросмотром на `bigint`.
 - Встроенная **Панель администратора** (видна только кошельку-админу): настройка комиссии, минимального депозита, пауза, быстрые пресеты и начисление доходности (`distribute_yield`).
 - **Анимации и DeFi UX (`framer-motion`):** плавные переходы вкладок, анимированные счётчики чисел (`TVL`, `shares`, цена `share`), shimmer-скелетоны, floating toast-уведомления и живой чек-лист «Путь инвестора».
-- **AI Vault Copilot (`app/src/components/VaultCopilot.tsx`):** встроенный ИИ-куратор с поддержкой **Google Gemini**, **OpenAI / Compatible API** и локального режима. Знает текущее on-chain состояние vault и PnL пользователя, подсвечивает нужные блоки, управляет симулятором и предлагает интерактивные кнопки транзакций по текстовым промптам.
+- **AI Vault Copilot (`app/src/components/VaultCopilot.tsx`):** встроенный ИИ-куратор на базе **DeepSeek API** (через серверный прокси в `vite.config.ts` и `DEEPSEEK_API_KEY` в `app/.env.local`, без хранения ключа в браузере) + локальный fallback-режим. Знает текущее on-chain состояние vault и PnL пользователя, подсвечивает нужные блоки, управляет симулятором и предлагает интерактивные кнопки транзакций по текстовым промптам.
 - 33 unit-теста (`vitest`) для математики, PnL, симулятора, парсинга истории/событий, AI Copilot, PDA, балансов и ошибок контракта.
 
 ---
@@ -156,7 +156,7 @@ vault-dev/
         │   ├── OnboardingChecklist.tsx # Живой прогресс инвестора (5 шагов)
         │   ├── ToastBanner.tsx         # Всплывающие уведомления транзакций
         │   ├── VaultChart.tsx          # График цены share и TVL (TradingView lightweight-charts)
-        │   ├── VaultCopilot.tsx        # AI Vault Copilot (Gemini / OpenAI / локальный режим)
+        │   ├── VaultCopilot.tsx        # AI Vault Copilot (DeepSeek API через серверный прокси)
         │   └── VaultSkeleton.tsx       # Shimmer-заглушки
         ├── idl/                        # Синхронизированные IDL и TypeScript-типы
         └── lib/                        # vault.ts, history.ts, copilot.ts, math.ts, amount.ts, balance.ts, errors.ts, wallet.ts + тесты
@@ -207,6 +207,13 @@ yarn app:dev
 ```
 
 Сайт откроется на `http://localhost:5173`. Production-сборка проверяется командой `yarn app:build`.
+
+Чтобы подключить **DeepSeek API** к AI Vault Copilot (ключ остаётся только на сервере Vite и не попадает в браузер):
+
+```bash
+cp app/.env.example app/.env.local
+# вставьте DEEPSEEK_API_KEY=sk-... в app/.env.local и перезапустите yarn app:dev
+```
 
 ---
 
