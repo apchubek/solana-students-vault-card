@@ -10,6 +10,7 @@ import { ToastBanner, type ToastStatus } from "./components/ToastBanner";
 import { VaultChart } from "./components/VaultChart";
 import { VaultCopilot } from "./components/VaultCopilot";
 import { VaultSkeleton } from "./components/VaultSkeleton";
+import { YieldCalculator } from "./components/YieldCalculator";
 import { EXPLORER, TOKEN_MINT, TOKEN_SYMBOL } from "./config";
 import { formatAmount, parseAmount } from "./lib/amount";
 import type { CopilotCommand } from "./lib/copilot";
@@ -46,12 +47,24 @@ const MIN_SOL = 0.005; // примерно на создание карточк�
 
 type Tab = "dashboard" | "analytics" | "learn";
 type SpotlightSection = "vault" | "chart" | "account" | "admin" | null;
+type Theme = "light" | "dark";
+
+const THEME_STORAGE_KEY = "vault-theme";
+
+function readInitialTheme(): Theme {
+  if (typeof window === "undefined") return "light";
+  const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+  if (saved === "light" || saved === "dark") return saved;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
 
 const short = (key: string) => `${key.slice(0, 4)}…${key.slice(-4)}`;
 
 export default function App() {
+  const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const [tab, setTab] = useState<Tab>("dashboard");
   const [spotlight, setSpotlight] = useState<SpotlightSection>(null);
+  const spotlightTimerRef = useRef<number | null>(null);
   const [externalSim, setExternalSim] = useState<(Partial<SimulationInput> & { nonce: number }) | undefined>(
     undefined
   );
@@ -126,6 +139,17 @@ export default function App() {
 
   useEffect(() => {
     checkFaucetAvailable().then(setFaucetAvailable);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+  }, [theme]);
+
+  useEffect(() => {
+    return () => {
+      if (spotlightTimerRef.current !== null) window.clearTimeout(spotlightTimerRef.current);
+    };
   }, []);
 
   // Автоматически скрываем успешные toast-уведомления через 7 секунд
@@ -251,6 +275,15 @@ export default function App() {
           <p className="muted">Solana devnet · Anchor 0.31.1 · Raydium CLMM</p>
         </div>
         <div className="wallet">
+          <button
+            type="button"
+            className="ghost theme-toggle"
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            aria-label={theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему"}
+            title={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+          >
+            {theme === "dark" ? "☀ Светлая" : "☾ Тёмная"}
+          </button>
           {!wallet ? (
             <>
               <button onClick={() => connect("injected")}>Подключить Phantom</button>
@@ -456,8 +489,10 @@ export default function App() {
                   loading={historyLoading}
                   currentPrice={sharePriceNum}
                   currentTvl={tvlNum}
+                  theme={theme}
                 />
               </div>
+              <YieldCalculator feeBps={vault.feeBps} currentSharePrice={sharePriceNum} />
             </>
           )}
 
@@ -469,6 +504,7 @@ export default function App() {
                 decimals={vault.decimals}
                 loading={historyLoading}
                 error={historyError}
+                walletAddress={wallet?.publicKey.toBase58()}
               />
             </>
           )}
@@ -804,10 +840,19 @@ export default function App() {
           history,
         }}
         busy={busy}
-        onNavigate={(targetTab, spot) => {
+        onNavigate={(targetTab, spot, persist) => {
           setTab(targetTab);
+          if (spotlightTimerRef.current !== null) {
+            window.clearTimeout(spotlightTimerRef.current);
+            spotlightTimerRef.current = null;
+          }
           setSpotlight(spot ?? null);
-          if (spot) setTimeout(() => setSpotlight(null), 4500);
+          if (spot && !persist) {
+            spotlightTimerRef.current = window.setTimeout(() => {
+              setSpotlight(null);
+              spotlightTimerRef.current = null;
+            }, 4500);
+          }
         }}
         onSetSimulator={(params) => {
           setExternalSim({ ...params, nonce: Date.now() });

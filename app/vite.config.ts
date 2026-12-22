@@ -183,6 +183,7 @@ function deepseekProxyPlugin(env: Record<string, string>): Plugin {
         for await (const chunk of req) chunks.push(chunk);
         const raw = Buffer.concat(chunks).toString("utf8");
         const body = JSON.parse(raw || "{}");
+        const wantStream = Boolean(body.stream);
 
         const response = await fetch(`${getBase()}/chat/completions`, {
           method: "POST",
@@ -194,6 +195,7 @@ function deepseekProxyPlugin(env: Record<string, string>): Plugin {
             model: getModel(),
             temperature: 0.4,
             max_tokens: 750,
+            stream: wantStream,
             messages: [
               { role: "system", content: String(body.systemPrompt ?? "") },
               ...(Array.isArray(body.messages) ? body.messages : []),
@@ -201,20 +203,75 @@ function deepseekProxyPlugin(env: Record<string, string>): Plugin {
           }),
         });
 
-        const data: any = await response.json();
-        res.setHeader("Content-Type", "application/json");
         if (!response.ok) {
+          const errData: any = await response.json().catch(() => ({}));
           res.statusCode = response.status;
-          res.end(JSON.stringify({ error: data?.error?.message || `DeepSeek API error (${response.status})` }));
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ error: errData?.error?.message || `DeepSeek API error (${response.status})` }));
           return;
         }
 
+        if (wantStream && response.body) {
+          res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+          res.setHeader("Cache-Control", "no-cache, no-transform");
+          res.setHeader("Connection", "keep-alive");
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          let closed = false;
+          req.on?.("close", () => {
+            closed = true;
+            reader.cancel().catch(() => {});
+          });
+
+          while (!closed) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop() ?? "";
+
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith("data:")) continue;
+              const payload = trimmed.slice(5).trim();
+              if (!payload) continue;
+              if (payload === "[DONE]") {
+                res.write("data: [DONE]\n\n");
+                continue;
+              }
+              try {
+                const parsed = JSON.parse(payload);
+                const delta = parsed?.choices?.[0]?.delta?.content;
+                if (typeof delta === "string" && delta.length > 0) {
+                  res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+                }
+              } catch {
+                // пропускаем неполный/служебный чанк
+              }
+            }
+          }
+
+          if (!closed) {
+            res.write("data: [DONE]\n\n");
+            res.end();
+          }
+          return;
+        }
+
+        const data: any = await response.json();
+        res.setHeader("Content-Type", "application/json");
         const text = data?.choices?.[0]?.message?.content ?? "";
         res.end(JSON.stringify({ text }));
       } catch (err: any) {
-        res.statusCode = 500;
-        res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ error: err?.message || "Copilot proxy error" }));
+        if (!res.headersSent) {
+          res.statusCode = 500;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ error: err?.message || "Copilot proxy error" }));
+        } else {
+          res.end();
+        }
       }
     });
   };

@@ -133,3 +133,47 @@ export function simulateVaultScenario(input: SimulationInput): SimulationResult 
     bobNetPnl: bobOut - input.bobDeposit,
   };
 }
+
+export interface YieldForecast {
+  depositAmount: number;
+  feeTokens: number;
+  netDeposit: number;
+  estimatedShares: number;
+  projectedValue: number;
+  netProfit: number;
+  effectiveRoiPct: number;
+  projectedSharePrice: number;
+}
+
+/** Рассчитывает прогноз стоимости депозита после доходности стратегии (с учётом комиссии vault и курса share). */
+export function forecastDepositYield(
+  depositAmount: number,
+  expectedYieldPct: number,
+  feeBps: number,
+  currentSharePrice: number
+): YieldForecast {
+  const safeDeposit = Number.isFinite(depositAmount) && depositAmount > 0 ? depositAmount : 0;
+  const safePrice = Number.isFinite(currentSharePrice) && currentSharePrice > 0 ? currentSharePrice : 1;
+  const safeFeeBps = Math.max(0, Math.min(10_000, feeBps));
+  const safeYield = Number.isFinite(expectedYieldPct) ? Math.max(-99, expectedYieldPct) : 0;
+
+  const feeTokens = (safeDeposit * safeFeeBps) / 10_000;
+  const netDeposit = Math.max(0, safeDeposit - feeTokens);
+  const estimatedShares = netDeposit / safePrice;
+  const multiplier = 1 + safeYield / 100;
+  const projectedSharePrice = safePrice * multiplier;
+  const projectedValue = netDeposit * multiplier;
+  const netProfit = projectedValue - safeDeposit;
+  const effectiveRoiPct = safeDeposit > 0 ? (netProfit / safeDeposit) * 100 : 0;
+
+  return {
+    depositAmount: safeDeposit,
+    feeTokens,
+    netDeposit,
+    estimatedShares,
+    projectedValue,
+    netProfit,
+    effectiveRoiPct,
+    projectedSharePrice,
+  };
+}

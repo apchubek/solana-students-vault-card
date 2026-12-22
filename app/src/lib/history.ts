@@ -2,6 +2,7 @@ import { BorshCoder, EventParser, type Idl } from "@coral-xyz/anchor";
 import type { UTCTimestamp } from "lightweight-charts";
 import idl from "../idl/simple_vault.json";
 import { PROGRAM_ID } from "../config";
+import { formatAmount } from "./amount";
 import { connection, vaultPda } from "./vault";
 
 export type VaultAction =
@@ -12,6 +13,8 @@ export type VaultAction =
   | "collect_fees"
   | "sync_vault"
   | "other";
+
+export type HistoryActionFilter = "all" | "deposit" | "withdraw" | "yield" | "other";
 
 export interface VaultHistoryItem {
   signature: string;
@@ -153,6 +156,61 @@ export function buildChartSeries(items: VaultHistoryItem[], mode: "price" | "tvl
     out.push({ time: t as UTCTimestamp, value: rawVal });
   }
   return out;
+}
+
+export interface HistoryFilterOptions {
+  action: HistoryActionFilter;
+  onlyMine: boolean;
+  walletAddress?: string;
+}
+
+/** Фильтрует историю транзакций по типу операции и по текущему кошельку пользователя. */
+export function filterHistory(items: VaultHistoryItem[], opts: HistoryFilterOptions): VaultHistoryItem[] {
+  return items.filter((item) => {
+    if (opts.onlyMine) {
+      if (!opts.walletAddress || item.user !== opts.walletAddress) return false;
+    }
+    if (opts.action === "all") return true;
+    if (opts.action === "deposit") return item.action === "deposit";
+    if (opts.action === "withdraw") return item.action === "withdraw";
+    if (opts.action === "yield") return item.action === "yield" || item.action === "collect_fees";
+    return item.action === "initialize" || item.action === "sync_vault" || item.action === "other";
+  });
+}
+
+function escapeCsvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+/** Формирует CSV-отчёт по отфильтрованной истории транзакций vault. */
+export function historyToCsv(items: VaultHistoryItem[], decimals: number): string {
+  const header = [
+    "timestamp_iso",
+    "action",
+    "label",
+    "amount",
+    "total_tokens",
+    "total_shares",
+    "share_price",
+    "user",
+    "signature",
+  ];
+  const rows = items.map((item) => [
+    new Date(item.timestamp * 1000).toISOString(),
+    item.action,
+    item.label,
+    item.amount !== undefined ? formatAmount(item.amount, decimals) : "",
+    item.totalTokens !== undefined ? formatAmount(item.totalTokens, decimals) : "",
+    item.totalShares !== undefined ? formatAmount(item.totalShares, 6) : "",
+    item.sharePrice !== undefined ? item.sharePrice.toFixed(6) : "",
+    item.user ?? "",
+    item.signature,
+  ]);
+
+  return [header, ...rows].map((row) => row.map(escapeCsvCell).join(",")).join("\n");
 }
 
 const txCache = new Map<string, VaultHistoryItem | null>();
