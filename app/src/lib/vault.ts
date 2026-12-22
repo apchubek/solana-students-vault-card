@@ -62,6 +62,7 @@ export interface ClmmPositionView {
 
 export interface VaultView {
   admin: PublicKey;
+  strategist: PublicKey;
   decimals: number;
   totalTokens: bigint;
   totalShares: bigint;
@@ -79,6 +80,8 @@ export interface VaultView {
   minDeposit: bigint;
   feesCollectedA: bigint;
   feesCollectedB: bigint;
+  withdrawLockupSecs: number;
+  performanceFeeBps: number;
 }
 
 async function loadClmmPosition(nftMint: PublicKey): Promise<ClmmPositionView | undefined> {
@@ -136,6 +139,7 @@ export async function loadVault(): Promise<VaultView | null> {
 
   return {
     admin: state.admin,
+    strategist: state.strategist,
     decimals: mint.decimals,
     totalTokens: toBig(state.totalTokens),
     totalShares: toBig(state.totalShares),
@@ -153,6 +157,8 @@ export async function loadVault(): Promise<VaultView | null> {
     minDeposit: toBig(state.minDeposit),
     feesCollectedA: toBig(state.feesCollectedA),
     feesCollectedB: toBig(state.feesCollectedB),
+    withdrawLockupSecs: Number(state.withdrawLockupSecs.toString()),
+    performanceFeeBps: state.performanceFeeBps,
   };
 }
 
@@ -160,7 +166,7 @@ export interface UserView {
   sol: number; // в SOL
   tokens: bigint; // TOKEN_A на кошельке
   shares: bigint; // share-токены на кошельке
-  card: { deposited: bigint; shares: bigint } | null;
+  card: { deposited: bigint; shares: bigint; lastDepositTs: number } | null;
 }
 
 export async function loadUser(owner: PublicKey): Promise<UserView> {
@@ -175,7 +181,13 @@ export async function loadUser(owner: PublicKey): Promise<UserView> {
     sol: lamports / 1e9,
     tokens,
     shares,
-    card: card ? { deposited: toBig(card.deposited), shares: toBig(card.shares) } : null,
+    card: card
+      ? {
+          deposited: toBig(card.deposited),
+          shares: toBig(card.shares),
+          lastDepositTs: Number(card.lastDepositTs.toString()),
+        }
+      : null,
   };
 }
 
@@ -280,15 +292,45 @@ export function setDepositConfig(
     .rpc();
 }
 
-export function distributeYield(wallet: BrowserWallet, amount: bigint): Promise<string> {
+export function distributeYield(wallet: BrowserWallet, amount: bigint, feeWallet?: PublicKey): Promise<string> {
+  const feeAccount = feeWallet && !feeWallet.equals(PublicKey.default) ? feeWallet : null;
   return getProgram(wallet)
     .methods.distributeYield(toBN(amount))
     .accountsPartial({
       vaultState: vaultPda,
       vaultTokenAccount: vaultTokensPda,
       adminTokenAccount: getAssociatedTokenAddressSync(TOKEN_MINT, wallet.publicKey),
+      feeWallet: feeAccount,
       admin: wallet.publicKey,
     })
+    .rpc();
+}
+
+export function setLockup(wallet: BrowserWallet, lockupSecs: number): Promise<string> {
+  return getProgram(wallet)
+    .methods.setLockup(new BN(lockupSecs))
+    .accountsPartial({ vaultState: vaultPda, admin: wallet.publicKey })
+    .rpc();
+}
+
+export function setPerformanceFee(wallet: BrowserWallet, performanceFeeBps: number): Promise<string> {
+  return getProgram(wallet)
+    .methods.setPerformanceFee(performanceFeeBps)
+    .accountsPartial({ vaultState: vaultPda, admin: wallet.publicKey })
+    .rpc();
+}
+
+export function setStrategist(wallet: BrowserWallet, newStrategist: PublicKey): Promise<string> {
+  return getProgram(wallet)
+    .methods.setStrategist(newStrategist)
+    .accountsPartial({ vaultState: vaultPda, admin: wallet.publicKey })
+    .rpc();
+}
+
+export function transferAdmin(wallet: BrowserWallet, newAdmin: PublicKey): Promise<string> {
+  return getProgram(wallet)
+    .methods.transferAdmin(newAdmin)
+    .accountsPartial({ vaultState: vaultPda, admin: wallet.publicKey })
     .rpc();
 }
 

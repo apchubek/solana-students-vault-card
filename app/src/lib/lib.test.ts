@@ -76,6 +76,8 @@ describe("describeError", () => {
     expect(describeError({ error: { errorCode: { code: "DepositTooSmall" } } })).toMatch(/минимального/);
     expect(describeError({ error: { errorCode: { code: "SharesRemaining" } } })).toMatch(/shares/);
     expect(describeError({ error: { errorCode: { code: "SwapLimitExceeded" } } })).toMatch(/50%/);
+    expect(describeError({ error: { errorCode: { code: "WithdrawLocked" } } })).toMatch(/Cooldown/);
+    expect(describeError({ error: { errorCode: { code: "InvalidPerformanceFee" } } })).toMatch(/50%/);
   });
 
   it("InMarket объясняет паузу", () => {
